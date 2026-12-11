@@ -34,21 +34,6 @@ const TILE_LABELS: Record<number, string> = {
     11: '2048',
 };
 
-// Background colors for tiles (gray-scale, visible to both eyes)
-const TILE_BG_ALPHA: Record<number, number> = {
-    1: 0.15,
-    2: 0.2,
-    3: 0.25,
-    4: 0.3,
-    5: 0.35,
-    6: 0.4,
-    7: 0.45,
-    8: 0.5,
-    9: 0.55,
-    10: 0.6,
-    11: 0.7,
-};
-
 // Each tile carries its OWN anaglyph channel (isColorA), independent of its
 // value. Two equal-value tiles only merge when they occupy different channels
 // (see canMergeTiles) — so the child must fuse both eyes to advance.
@@ -57,7 +42,7 @@ function randomChannel(): boolean {
 }
 
 interface TileSprite {
-    bg: Phaser.GameObjects.Rectangle;
+    bg: Phaser.GameObjects.Graphics;
     label: Phaser.GameObjects.Text;
 }
 
@@ -87,14 +72,14 @@ export default class Game2048Scene extends DichopticScene {
                 }
             }
         };
-        this.reactPauseHandler = (data) => {
+        this.reactPauseHandler = (payload) => {
             if (
-                data?.source === 'react' &&
+                payload?.source === 'react' &&
                 this.safetyTimer &&
                 !this.countdownActive &&
                 !this.gameEnded
             ) {
-                this.togglePause();
+                this.togglePause(payload);
             }
         };
 
@@ -128,7 +113,7 @@ export default class Game2048Scene extends DichopticScene {
 
         // Background + border
         GameVisuals.drawBgGrid(this, fx, fy, fw, fh);
-        GameVisuals.styledBorder(this, fx, fy, fw, fh);
+        this.drawBinocularFusionFrame(this.field);
 
         // Compute grid dimensions (square tiles within field)
         const availW = fw - 40;
@@ -239,7 +224,7 @@ export default class Game2048Scene extends DichopticScene {
         this.countdownActive = true;
         GameVFX.countdown(this, ccx, ccy, () => {
             this.countdownActive = false;
-            if (!this.scene.isActive()) return;
+            if (!this.scene.isActive() || this.gameEnded) return;
             this.safetyTimer.start();
             this.addTile();
             this.addTile();
@@ -269,6 +254,47 @@ export default class Game2048Scene extends DichopticScene {
         return { color: this.colorB, alpha: this.alphaB };
     }
 
+    drawTileBg(
+        bg: Phaser.GameObjects.Graphics,
+        tileValue: number,
+        color: number,
+        alpha: number,
+    ) {
+        const size = this.cellSize - 4;
+        const half = size / 2;
+        bg.clear();
+        bg.fillStyle(color, alpha * 0.65);
+        bg.fillRoundedRect(-half, -half, size, size, 4);
+        bg.lineStyle(2, color, alpha);
+        bg.strokeRoundedRect(-half, -half, size, size, 4);
+
+        // Subtle 0x000000 corner pips for tile value hierarchy (never double-composited)
+        const inset = 7;
+        const pipRadius = 2;
+        const corners = [
+            [-half + inset, -half + inset],
+            [half - inset, -half + inset],
+            [-half + inset, half - inset],
+            [half - inset, half - inset],
+        ];
+        bg.fillStyle(COLORS.BLACK, 1);
+        const primaryCount = Math.min(tileValue, corners.length);
+        for (let i = 0; i < primaryCount; i++) {
+            bg.fillCircle(corners[i][0], corners[i][1], pipRadius);
+        }
+        if (tileValue > 4) {
+            const extraCount = Math.min(tileValue - 4, corners.length);
+            for (let i = 0; i < extraCount; i++) {
+                const offsetX = corners[i][0] < 0 ? 5 : -5;
+                bg.fillCircle(
+                    corners[i][0] + offsetX,
+                    corners[i][1],
+                    pipRadius * 0.85,
+                );
+            }
+        }
+    }
+
     createTileSprite(
         row: number,
         col: number,
@@ -277,18 +303,9 @@ export default class Game2048Scene extends DichopticScene {
     ): TileSprite {
         const { x, y } = this.cellCenter(row, col);
         const { color, alpha } = this.getTileColor(isColorA);
-        const bgAlpha = TILE_BG_ALPHA[tileValue] ?? 0.3;
 
-        const bg = this.add
-            .rectangle(
-                x,
-                y,
-                this.cellSize - 4,
-                this.cellSize - 4,
-                color,
-                alpha * bgAlpha,
-            )
-            .setStrokeStyle(2, color, alpha * 0.6);
+        const bg = this.add.graphics({ x, y });
+        this.drawTileBg(bg, tileValue, color, alpha);
 
         const labelText = TILE_LABELS[tileValue] ?? String(2 ** tileValue);
         const fontSize =
@@ -300,6 +317,8 @@ export default class Game2048Scene extends DichopticScene {
                 color: `rgba(${color === COLORS.RED ? '255,0,0' : '0,255,255'},${alpha})`,
                 fontFamily: '"JetBrains Mono", "Courier New", monospace',
                 fontStyle: 'bold',
+                stroke: '#000000',
+                strokeThickness: 3,
             })
             .setOrigin(0.5);
 
@@ -336,20 +355,24 @@ export default class Game2048Scene extends DichopticScene {
         const { color, alpha } = this.getTileColor(
             this.grid[row][col].isColorA,
         );
-        const bgAlpha = TILE_BG_ALPHA[tileValue] ?? 0.3;
         const labelText = TILE_LABELS[tileValue] ?? String(2 ** tileValue);
         const fontSize =
             tileValue >= 10 ? '16px' : tileValue >= 7 ? '20px' : '26px';
 
-        sprite.bg.setFillStyle(color, alpha * bgAlpha);
-        sprite.bg.setStrokeStyle(2, color, alpha * 0.6);
+        this.drawTileBg(sprite.bg, tileValue, color, alpha);
 
         // Update text color — build hex string from the exact RGB anaglyph color
         const colorHex =
             color === COLORS.RED
                 ? `rgba(255,0,0,${alpha})`
                 : `rgba(0,255,255,${alpha})`;
-        sprite.label.setStyle({ fontSize, color: colorHex, fontStyle: 'bold' });
+        sprite.label.setStyle({
+            fontSize,
+            color: colorHex,
+            fontStyle: 'bold',
+            stroke: '#000000',
+            strokeThickness: 3,
+        });
         sprite.label.setText(labelText);
     }
 
@@ -412,6 +435,7 @@ export default class Game2048Scene extends DichopticScene {
     }
 
     onPointerDown(pointer: Phaser.Input.Pointer) {
+        if (this.isPaused || this.gameOver || this.gameEnded) return;
         this.swipeStart = {
             x: pointer.x,
             y: pointer.y,
@@ -756,10 +780,11 @@ export default class Game2048Scene extends DichopticScene {
         }
     }
 
-    togglePause() {
+    togglePause(payload?: { source?: string }) {
         this.isPaused = !this.isPaused;
         if (this.isPaused) {
             this.safetyTimer.pause();
+            if (!this.shouldOpenPhaserPauseMenu(payload)) return;
             this.showPauseMenu();
         } else {
             this.safetyTimer.resume();
@@ -777,7 +802,8 @@ export default class Game2048Scene extends DichopticScene {
         const bg = this.add
             .rectangle(cx, cy, 300, 200, COLORS.BLACK, 0.85)
             .setStrokeStyle(2, COLORS.GRAY)
-            .setDepth(1000);
+            .setDepth(1000)
+            .setInteractive();
         const title = this.add
             .text(cx, cy - 50, t('game.pause'), {
                 fontSize: '24px',
@@ -800,7 +826,10 @@ export default class Game2048Scene extends DichopticScene {
             })
             .setOrigin(0.5)
             .setDepth(1002);
-        resumeBtn.on('pointerup', () => this.togglePause());
+        resumeBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.togglePause();
+        });
 
         const quitBtn = this.add
             .rectangle(cx, cy + 60, 200, 40, COLORS.GRAY, 0.2)
@@ -815,7 +844,10 @@ export default class Game2048Scene extends DichopticScene {
             })
             .setOrigin(0.5)
             .setDepth(1002);
-        quitBtn.on('pointerup', () => this.endGame());
+        quitBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.endGame();
+        });
 
         this.pauseOverlay = [
             bg,
@@ -862,6 +894,7 @@ export default class Game2048Scene extends DichopticScene {
             }
         }
 
+        const stats = this.getDichopticStats();
         const result = {
             game: 'game2048',
             timestamp: new Date().toISOString(),
@@ -881,10 +914,10 @@ export default class Game2048Scene extends DichopticScene {
             speed: this.settings.speed,
             eye_config: this.settings.eyeConfig,
             completed: maxTileValue >= 11, // reached 2048
-            fellow_contrast_start: this.getDichopticStats().fellowContrastStart,
-            fellow_contrast_end: this.getDichopticStats().fellowContrastEnd,
-            window_accuracy: this.getDichopticStats().accuracy,
-            total_trials: this.getDichopticStats().totalTrials,
+            fellow_contrast_start: stats.fellowContrastStart,
+            fellow_contrast_end: stats.fellowContrastEnd,
+            window_accuracy: stats.accuracy,
+            total_trials: stats.totalTrials,
         };
 
         EventBus.emit('game-complete', { result, settings: this.settings });

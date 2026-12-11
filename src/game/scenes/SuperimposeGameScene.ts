@@ -15,6 +15,17 @@ import { getProtocol } from '../../modules/therapyProtocol';
 import { SynthSounds } from '../audio/SynthSounds';
 import { EventBus } from '../EventBus';
 import { pointerDragToVelocity, stepControl } from '../relativeControl';
+import {
+    CUTOUT_BLACK,
+    drawBird,
+    drawBowl,
+    drawButterfly,
+    drawCage,
+    drawFish,
+    drawHangar,
+    drawNetFrame,
+    drawRocket,
+} from '../vfx/DichopticShapes';
 import { GameVFX } from '../vfx/GameVFX';
 import { GameVisuals } from '../vfx/GameVisuals';
 import { TouchControls } from '../vfx/TouchControls';
@@ -24,21 +35,37 @@ export const SUPERIMPOSE_SHAPES = [
     'circle',
     'square',
     'triangle',
-    'diamond',
+    'star',
 ] as const;
 
 const ROUNDS_PER_LEVEL = 10;
 const HOLD_MATCH_MS = 550;
-const HOLD_WRONG_MS = 450;
+const HOLD_WRONG_MS = 550;
 const TRIAL_TIMEOUTS_MS = {
     slow: 18000,
     normal: 14000,
     fast: 10000,
     pro: 8000,
 };
-const CAGE_RADIUS = 36;
-const FIGURE_RADIUS = 20;
-const ALIGN_TOLERANCE = 22;
+
+export interface LevelPrecision {
+    cageRadius: number;
+    figureRadius: number;
+    alignTolerance: number;
+}
+
+export function getLevelPrecision(level: number): LevelPrecision {
+    const clamped = Math.max(
+        1,
+        Math.min(8, Number.isFinite(level) ? level : 1),
+    );
+    const tLevel = (clamped - 1) / 7;
+    return {
+        cageRadius: Math.round(38 - (38 - 26) * tLevel),
+        figureRadius: Math.round(21 - (21 - 14) * tLevel),
+        alignTolerance: Math.round(24 - (24 - 12) * tLevel),
+    };
+}
 
 export function isSuperimposed(
     figX: number,
@@ -101,7 +128,7 @@ export default class SuperimposeGameScene extends DichopticScene {
                 !this.countdownActive &&
                 !this.gameEnded
             ) {
-                this.togglePause();
+                this.togglePause(data);
             }
         };
 
@@ -137,7 +164,7 @@ export default class SuperimposeGameScene extends DichopticScene {
 
         // Frame & binocular fusion-lock anchor (gray — both eyes)
         GameVisuals.drawBgGrid(this, fx, fy, fw, fh);
-        GameVisuals.styledBorder(this, fx, fy, fw, fh);
+        this.drawBinocularFusionFrame(this.field);
         this.drawFusionAnchors();
 
         const ccx = fx + fw / 2;
@@ -150,6 +177,10 @@ export default class SuperimposeGameScene extends DichopticScene {
 
         // Game state
         this.level = 1;
+        const precision = getLevelPrecision(this.level);
+        this.currentCageRadius = precision.cageRadius;
+        this.currentFigureRadius = precision.figureRadius;
+        this.currentAlignTolerance = precision.alignTolerance;
         this.score = 0;
         this.totalAligned = 0;
         this.totalRounds = 0;
@@ -158,8 +189,10 @@ export default class SuperimposeGameScene extends DichopticScene {
         this.trialElapsedMs = 0;
         this.holdElapsedMs = 0;
         this.heldCage = null;
+        this.wrongHeldCage = null;
         this.cages = [];
         this.figureShape = SUPERIMPOSE_SHAPES[0];
+        this.wingPhase = 0;
         this.figX = ccx;
         this.figY = ccy;
         this.figVX = 0;
@@ -325,6 +358,12 @@ export default class SuperimposeGameScene extends DichopticScene {
 
     spawnRound() {
         const { x: fx, y: fy, w: fw, h: fh } = this.field;
+        const precision = getLevelPrecision(this.level || 1);
+        this.currentCageRadius = precision.cageRadius;
+        this.currentFigureRadius = precision.figureRadius;
+        this.currentAlignTolerance = precision.alignTolerance;
+        const cageRadius = this.currentCageRadius;
+
         const cageCount = this.level >= 2 ? 3 : 2;
         const shapesPool = [...SUPERIMPOSE_SHAPES];
         const targetIdx = Math.floor(Math.random() * shapesPool.length);
@@ -342,10 +381,10 @@ export default class SuperimposeGameScene extends DichopticScene {
         }
 
         this.cages = [];
-        const padX = CAGE_RADIUS + 46;
-        const padY = CAGE_RADIUS + 62;
+        const padX = cageRadius + 46;
+        const padY = cageRadius + 62;
         const availW = fw - padX * 2;
-        const minSep = CAGE_RADIUS * 2.8;
+        const minSep = cageRadius * 2.8;
 
         for (let i = 0; i < cageCount; i++) {
             let cx = fx + padX + ((i + 0.5) / cageCount) * availW;
@@ -386,6 +425,7 @@ export default class SuperimposeGameScene extends DichopticScene {
         this.trialElapsedMs = 0;
         this.holdElapsedMs = 0;
         this.heldCage = null;
+        this.wrongHeldCage = null;
         this.totalRounds++;
 
         this.drawCages();
@@ -393,93 +433,66 @@ export default class SuperimposeGameScene extends DichopticScene {
         this.drawProgressArc(0);
     }
 
-    drawShapeOutline(g, shape, x, y, r, color, alpha, lineW, filled) {
-        if (filled) {
-            g.fillStyle(color, alpha * 0.25);
-        }
-        g.lineStyle(lineW, color, alpha);
-
-        switch (shape) {
-            case 'circle':
-                if (filled) g.fillCircle(x, y, r);
-                g.strokeCircle(x, y, r);
-                break;
-            case 'square':
-                if (filled) g.fillRect(x - r, y - r, r * 2, r * 2);
-                g.strokeRect(x - r, y - r, r * 2, r * 2);
-                break;
-            case 'triangle': {
-                const pts = [
-                    { x, y: y - r * 1.1 },
-                    { x: x + r, y: y + r * 0.85 },
-                    { x: x - r, y: y + r * 0.85 },
-                ];
-                if (filled)
-                    g.fillTriangle(
-                        pts[0].x,
-                        pts[0].y,
-                        pts[1].x,
-                        pts[1].y,
-                        pts[2].x,
-                        pts[2].y,
-                    );
-                g.strokeTriangle(
-                    pts[0].x,
-                    pts[0].y,
-                    pts[1].x,
-                    pts[1].y,
-                    pts[2].x,
-                    pts[2].y,
-                );
-                break;
-            }
-            case 'diamond': {
-                const dPts = [
-                    { x, y: y - r * 1.15 },
-                    { x: x + r * 0.9, y },
-                    { x, y: y + r * 1.15 },
-                    { x: x - r * 0.9, y },
-                ];
-                if (filled) g.fillPoints(dPts, true);
-                g.beginPath();
-                g.moveTo(dPts[0].x, dPts[0].y);
-                for (let i = 1; i < dPts.length; i++) {
-                    g.lineTo(dPts[i].x, dPts[i].y);
-                }
-                g.closePath();
-                g.strokePath();
-                break;
-            }
-        }
-    }
-
     drawCages() {
         if (!this.cagesGraphics) return;
         const g = this.cagesGraphics;
         g.clear();
 
+        const cageRadius =
+            this.currentCageRadius ??
+            getLevelPrecision(this.level || 1).cageRadius;
+
         for (const cage of this.cages) {
-            // Amblyopic eye always 100%: wireframe "cage" + vertical bars
-            this.drawShapeOutline(
-                g,
-                cage.shape,
-                cage.x,
-                cage.y,
-                CAGE_RADIUS,
-                this.enclosureColor,
-                this.enclosureAlpha,
-                2.5,
-                false,
-            );
-            // Synoptophore-style cage bars
-            g.lineStyle(1.2, this.enclosureColor, this.enclosureAlpha * 0.65);
-            for (const ofs of [-12, 12]) {
-                g.lineBetween(
-                    cage.x + ofs,
-                    cage.y - CAGE_RADIUS * 0.55,
-                    cage.x + ofs,
-                    cage.y + CAGE_RADIUS * 0.55,
-                );
+            // Amblyopic eye always 100%: paired synoptophore enclosures
+            switch (cage.shape) {
+                case 'circle':
+                    drawCage(
+                        g,
+                        cage.x,
+                        cage.y,
+                        cageRadius,
+                        this.enclosureColor,
+                        this.enclosureAlpha,
+                    );
+                    break;
+                case 'triangle':
+                    drawHangar(
+                        g,
+                        cage.x,
+                        cage.y,
+                        cageRadius,
+                        this.enclosureColor,
+                        this.enclosureAlpha,
+                    );
+                    break;
+                case 'square':
+                    drawBowl(
+                        g,
+                        cage.x,
+                        cage.y,
+                        cageRadius,
+                        this.enclosureColor,
+                        this.enclosureAlpha,
+                    );
+                    break;
+                case 'star':
+                    drawNetFrame(
+                        g,
+                        cage.x,
+                        cage.y,
+                        cageRadius,
+                        this.enclosureColor,
+                        this.enclosureAlpha,
+                    );
+                    break;
+            }
+
+            // Crisp bifoveal center pip at L3+ (100% amblyopic channel + #000000 center cutout)
+            if ((this.level || 1) >= 3) {
+                g.fillStyle(this.enclosureColor, this.enclosureAlpha);
+                g.fillCircle(cage.x, cage.y, 3.5);
+                g.fillStyle(CUTOUT_BLACK, 1);
+                g.fillCircle(cage.x, cage.y, 1.5);
             }
         }
     }
@@ -489,48 +502,73 @@ export default class SuperimposeGameScene extends DichopticScene {
         const g = this.figureGraphics;
         g.clear();
 
-        // Fellow eye adaptive contrast: matching silhouette + "bird wings" + center dot
-        this.drawShapeOutline(
-            g,
-            this.figureShape,
-            this.figX,
-            this.figY,
-            FIGURE_RADIUS,
-            this.figureColor,
-            this.figureAlpha,
-            2.5,
-            true,
-        );
-        g.lineStyle(2, this.figureColor, this.figureAlpha);
-        g.lineBetween(
-            this.figX - FIGURE_RADIUS * 1.35,
-            this.figY,
-            this.figX - FIGURE_RADIUS * 0.65,
-            this.figY - 6,
-        );
-        g.lineBetween(
-            this.figX + FIGURE_RADIUS * 0.65,
-            this.figY - 6,
-            this.figX + FIGURE_RADIUS * 1.35,
-            this.figY,
-        );
-        g.fillStyle(this.figureColor, this.figureAlpha);
-        g.fillCircle(this.figX, this.figY, 3);
+        const figureRadius =
+            this.currentFigureRadius ??
+            getLevelPrecision(this.level || 1).figureRadius;
+
+        // Fellow eye adaptive contrast: single-pass 1.0 * figureAlpha silhouette
+        switch (this.figureShape) {
+            case 'circle':
+                drawBird(
+                    g,
+                    this.figX,
+                    this.figY,
+                    figureRadius,
+                    this.figureColor,
+                    this.figureAlpha,
+                    { wingPhase: this.wingPhase ?? 0 },
+                );
+                break;
+            case 'triangle':
+                drawRocket(
+                    g,
+                    this.figX,
+                    this.figY,
+                    figureRadius,
+                    this.figureColor,
+                    this.figureAlpha,
+                );
+                break;
+            case 'square':
+                drawFish(
+                    g,
+                    this.figX,
+                    this.figY,
+                    figureRadius,
+                    this.figureColor,
+                    this.figureAlpha,
+                );
+                break;
+            case 'star':
+                drawButterfly(
+                    g,
+                    this.figX,
+                    this.figY,
+                    figureRadius,
+                    this.figureColor,
+                    this.figureAlpha,
+                );
+                break;
+        }
     }
 
-    drawProgressArc(fraction) {
+    drawProgressArc(fraction, cage = this.heldCage || this.wrongHeldCage) {
         if (!this.progressGraphics) return;
         const g = this.progressGraphics;
         g.clear();
-        if (fraction <= 0 || !this.heldCage) return;
+        if (fraction <= 0 || !cage) return;
 
-        // Binocular gray progress ring around the aligned cage
-        g.lineStyle(3, COLORS.WHITE, 0.75);
+        const cageRadius =
+            this.currentCageRadius ??
+            getLevelPrecision(this.level || 1).cageRadius;
+
+        // Neutral-gray binocular hold-timer arc (identical on correct vs decoy cages)
+        g.lineStyle(3, COLORS.GRAY, 0.45);
         g.beginPath();
         g.arc(
-            this.heldCage.x,
-            this.heldCage.y,
-            CAGE_RADIUS + 8,
+            cage.x,
+            cage.y,
+            cageRadius + 8,
             -Math.PI / 2,
             -Math.PI / 2 + Math.PI * 2 * Math.min(1, fraction),
             false,
@@ -539,6 +577,9 @@ export default class SuperimposeGameScene extends DichopticScene {
     }
 
     tryManualConfirm() {
+        const alignTolerance =
+            this.currentAlignTolerance ??
+            getLevelPrecision(this.level || 1).alignTolerance;
         for (const cage of this.cages) {
             if (
                 isSuperimposed(
@@ -546,7 +587,7 @@ export default class SuperimposeGameScene extends DichopticScene {
                     this.figY,
                     cage.x,
                     cage.y,
-                    ALIGN_TOLERANCE,
+                    alignTolerance,
                 )
             ) {
                 if (isMatchingEnclosure(this.figureShape, cage.shape)) {
@@ -561,13 +602,24 @@ export default class SuperimposeGameScene extends DichopticScene {
 
     handleRoundSuccess(cage) {
         SynthSounds.score();
-        GameVFX.particleBurst(this, cage.x, cage.y, this.enclosureColor, 10);
-        GameVFX.flash(
+        GameVFX.particleBurst(
             this,
             cage.x,
             cage.y,
-            CAGE_RADIUS * 2,
-            CAGE_RADIUS * 2,
+            this.enclosureColor,
+            10,
+            this.enclosureAlpha,
+        );
+        const cageRadius =
+            this.currentCageRadius ??
+            getLevelPrecision(this.level || 1).cageRadius;
+        GameVFX.channelFlash(
+            this,
+            cage.x,
+            cage.y,
+            cageRadius + 8,
+            this.enclosureColor,
+            0.85,
             180,
         );
         GameVFX.scorePopup(this, cage.x, cage.y - 25);
@@ -652,7 +704,17 @@ export default class SuperimposeGameScene extends DichopticScene {
         this.pointerDragDX = 0;
         this.pointerDragDY = 0;
 
-        const pad = FIGURE_RADIUS + 8;
+        const figureRadius =
+            this.currentFigureRadius ??
+            getLevelPrecision(this.level || 1).figureRadius;
+        const cageRadius =
+            this.currentCageRadius ??
+            getLevelPrecision(this.level || 1).cageRadius;
+        const alignTolerance =
+            this.currentAlignTolerance ??
+            getLevelPrecision(this.level || 1).alignTolerance;
+
+        const pad = figureRadius + 8;
         const nextX = stepControl(
             { x: this.figX, vx: this.figVX },
             cmdVx,
@@ -680,6 +742,9 @@ export default class SuperimposeGameScene extends DichopticScene {
         this.figY = nextY.x;
         this.figVY = nextY.vx;
 
+        // Smooth wing animation for bird figure
+        this.wingPhase = (this.wingPhase ?? 0) + (delta / 1000) * 6.5;
+
         // Gentle cage drift on Level 3+
         if (this.level >= 3) {
             const amp = Math.min(28, 12 + (this.level - 3) * 4);
@@ -687,8 +752,8 @@ export default class SuperimposeGameScene extends DichopticScene {
                 cage.driftPhase += (delta / 1000) * 1.4;
                 cage.y = Phaser.Math.Clamp(
                     cage.baseY + Math.sin(cage.driftPhase) * amp,
-                    this.field.y + CAGE_RADIUS + 42,
-                    this.field.y + this.field.h - CAGE_RADIUS - 30,
+                    this.field.y + cageRadius + 42,
+                    this.field.y + this.field.h - cageRadius - 30,
                 );
             }
             this.drawCages();
@@ -701,30 +766,40 @@ export default class SuperimposeGameScene extends DichopticScene {
             return;
         }
 
-        // Hold-to-fuse detection
+        // Hold-to-fuse detection (identical gray arc on correct vs decoy cages)
         const alignedCage = this.cages.find((cage) =>
             isSuperimposed(
                 this.figX,
                 this.figY,
                 cage.x,
                 cage.y,
-                ALIGN_TOLERANCE,
+                alignTolerance,
             ),
         );
         if (alignedCage) {
-            if (this.heldCage !== alignedCage) {
-                this.heldCage = alignedCage;
+            const prevCage = this.heldCage || this.wrongHeldCage;
+            if (prevCage !== alignedCage) {
                 this.holdElapsedMs = 0;
             }
             this.holdElapsedMs += delta;
             if (isMatchingEnclosure(this.figureShape, alignedCage.shape)) {
-                this.drawProgressArc(this.holdElapsedMs / HOLD_MATCH_MS);
+                this.heldCage = alignedCage;
+                this.wrongHeldCage = null;
+                this.drawProgressArc(
+                    this.holdElapsedMs / HOLD_MATCH_MS,
+                    alignedCage,
+                );
                 if (this.holdElapsedMs >= HOLD_MATCH_MS) {
                     this.handleRoundSuccess(alignedCage);
                     return;
                 }
             } else {
-                this.drawProgressArc(0);
+                this.heldCage = null;
+                this.wrongHeldCage = alignedCage;
+                this.drawProgressArc(
+                    this.holdElapsedMs / HOLD_WRONG_MS,
+                    alignedCage,
+                );
                 if (this.holdElapsedMs >= HOLD_WRONG_MS) {
                     this.handleRoundFail();
                     return;
@@ -732,6 +807,7 @@ export default class SuperimposeGameScene extends DichopticScene {
             }
         } else {
             this.heldCage = null;
+            this.wrongHeldCage = null;
             this.holdElapsedMs = 0;
             this.drawProgressArc(0);
         }
@@ -753,12 +829,14 @@ export default class SuperimposeGameScene extends DichopticScene {
         }
     }
 
-    togglePause() {
+    togglePause(payload?) {
         this.isPaused = !this.isPaused;
         if (this.isPaused) {
             this.safetyTimer?.pause();
             this.input.setDefaultCursor('default');
-            this.showPauseMenu();
+            if (this.shouldOpenPhaserPauseMenu(payload)) {
+                this.showPauseMenu();
+            }
         } else {
             this.resumeGraceUntil = this.time.now + 80;
             this.pointerDragDX = 0;

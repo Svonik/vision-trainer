@@ -66,7 +66,7 @@ export default class RunnerGameScene extends DichopticScene {
                 !this.gameOver &&
                 !this.gameEnded
             ) {
-                this.togglePause();
+                this.togglePause(data);
             }
         };
 
@@ -199,7 +199,11 @@ export default class RunnerGameScene extends DichopticScene {
                 fontFamily: 'Arial, sans-serif',
             })
             .setInteractive({ useHandCursor: true });
-        pauseBtn.on('pointerup', () => this.togglePause());
+        pauseBtn.on('pointerup', (pointer, _lx, _ly, event) => {
+            pointer?.event?.stopPropagation?.();
+            event?.stopPropagation?.();
+            this.togglePause();
+        });
 
         // Input: click / tap to jump
         this.input.on('pointerup', () => {
@@ -378,7 +382,7 @@ export default class RunnerGameScene extends DichopticScene {
                 this.obstacles[i] = { ...updated, scored: true };
                 this.obstaclesPassed++;
                 this.score++;
-                if (this.hud) this.hud.scoreText.setText(`${this.score}m`);
+                if (this.hud) this.hud.scoreText.setText(this.formatScoreHud());
                 SynthSounds.score();
 
                 // Record trial every TRIAL_INTERVAL obstacles
@@ -431,11 +435,15 @@ export default class RunnerGameScene extends DichopticScene {
                     this.hud,
                     this.level,
                     elapsed,
-                    `${this.score}m`,
+                    this.formatScoreHud(),
                     this.lives,
                 );
             }
         }
+    }
+
+    formatScoreHud() {
+        return `${this.score}m · ${this.levelCoins}/${COINS_PER_LEVEL}`;
     }
 
     jump() {
@@ -448,14 +456,15 @@ export default class RunnerGameScene extends DichopticScene {
 
         SynthSounds.launch();
 
-        // Double-jump VFX — small burst at feet (binocular white flash so fellow-eye contrast stays exact)
+        // Double-jump VFX — channel-pure expanding ring at feet
         if (!isFirstJump) {
-            GameVFX.circleFlash(
+            GameVFX.channelFlash(
                 this,
                 this.runner.x,
                 this.runner.y + this.runner.size / 2,
                 this.runner.size * 0.6,
-                COLORS.WHITE,
+                this.runnerColor,
+                this.runnerAlpha,
                 150,
             );
         }
@@ -602,16 +611,23 @@ export default class RunnerGameScene extends DichopticScene {
         this.coinsCollected++;
         this.levelCoins++;
         this.score += COIN_SCORE;
-        if (this.hud) this.hud.scoreText.setText(`${this.score}m`);
+        if (this.hud) this.hud.scoreText.setText(this.formatScoreHud());
 
         SynthSounds.score();
         GameVFX.scorePopup(this, coin.x, coin.y - 10, `+${COIN_SCORE}`);
-        GameVFX.circleFlash(
+        const coinColor = roleColor(
+            RUNNER_CHANNELS,
+            'coins',
+            this.channelPaint,
+        );
+        const coinAlpha = Math.max(this.runnerAlpha, COIN_MIN_ALPHA);
+        GameVFX.channelFlash(
             this,
             coin.x,
             coin.y,
             coin.r * 1.6,
-            COLORS.WHITE,
+            coinColor,
+            coinAlpha,
             150,
         );
 
@@ -711,10 +727,9 @@ export default class RunnerGameScene extends DichopticScene {
         if (this.gameOver) return;
         this.gameOver = true;
 
-        // Flash runner visual
         if (this.runnerVisual) {
             this.tweens.killTweensOf(this.runnerVisual);
-            this.runnerVisual.setAlpha(0.5);
+            this.runnerVisual.visible = true;
         }
 
         SynthSounds.gameOver();
@@ -725,6 +740,7 @@ export default class RunnerGameScene extends DichopticScene {
             this.runner.y,
             this.runnerColor,
             10,
+            this.runnerAlpha,
         );
 
         this.time.delayedCall(400, () => {
@@ -732,12 +748,14 @@ export default class RunnerGameScene extends DichopticScene {
         });
     }
 
-    togglePause() {
+    togglePause(payload) {
         this.isPaused = !this.isPaused;
         if (this.isPaused) {
             this.safetyTimer.pause();
             this.input.setDefaultCursor('default');
-            this.showPauseMenu();
+            if (this.shouldOpenPhaserPauseMenu(payload)) {
+                this.showPauseMenu();
+            }
         } else {
             this.resumeGraceUntil = this.time.now + 80;
             this.safetyTimer.resume();
@@ -756,7 +774,8 @@ export default class RunnerGameScene extends DichopticScene {
         const bg = this.add
             .rectangle(cx, cy, 300, 200, COLORS.BLACK, 0.85)
             .setStrokeStyle(2, COLORS.GRAY)
-            .setDepth(1000);
+            .setDepth(1000)
+            .setInteractive();
         const title = this.add
             .text(cx, cy - 50, t('game.pause'), {
                 fontSize: '24px',
@@ -779,8 +798,9 @@ export default class RunnerGameScene extends DichopticScene {
             })
             .setOrigin(0.5)
             .setDepth(1002);
-        resumeBtn.on('pointerup', (pointer) => {
+        resumeBtn.on('pointerup', (pointer, _lx, _ly, event) => {
             pointer?.event?.stopPropagation?.();
+            event?.stopPropagation?.();
             this.togglePause();
         });
 
@@ -797,7 +817,11 @@ export default class RunnerGameScene extends DichopticScene {
             })
             .setOrigin(0.5)
             .setDepth(1002);
-        quitBtn.on('pointerup', () => this.endGame());
+        quitBtn.on('pointerup', (pointer, _lx, _ly, event) => {
+            pointer?.event?.stopPropagation?.();
+            event?.stopPropagation?.();
+            this.endGame();
+        });
 
         this.pauseOverlay = [
             bg,
@@ -815,6 +839,7 @@ export default class RunnerGameScene extends DichopticScene {
 
         if (this.safetyTimer) this.safetyTimer.stop();
 
+        const stats = this.getDichopticStats();
         const result = {
             game: 'runner',
             timestamp: new Date().toISOString(),
@@ -835,10 +860,10 @@ export default class RunnerGameScene extends DichopticScene {
             eye_config: this.settings.eyeConfig,
             completed: false,
             level: this.level,
-            fellow_contrast_start: this.getDichopticStats().fellowContrastStart,
-            fellow_contrast_end: this.getDichopticStats().fellowContrastEnd,
-            window_accuracy: this.getDichopticStats().accuracy,
-            total_trials: this.getDichopticStats().totalTrials,
+            fellow_contrast_start: stats.fellowContrastStart,
+            fellow_contrast_end: stats.fellowContrastEnd,
+            window_accuracy: stats.accuracy,
+            total_trials: stats.totalTrials,
         };
 
         EventBus.emit('game-complete', { result, settings: this.settings });

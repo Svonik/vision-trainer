@@ -31,8 +31,9 @@ export const TouchControls = {
         if (!TouchControls.hasTouch(scene)) return null;
 
         const s = BTN_SIZE + BTN_GAP;
+        const bottomMargin = 48;
         const baseX = field.x + s + BTN_SIZE / 2 + 8;
-        const baseY = field.y + field.h - s - BTN_SIZE / 2 - 8;
+        const baseY = field.y + field.h - s - BTN_SIZE / 2 - bottomMargin;
 
         const markTouch = (pointer) => {
             scene._touchConsumedAt = scene.time?.now ?? Date.now();
@@ -113,15 +114,89 @@ export const TouchControls = {
                 );
             });
 
-            return btn;
+            const reset = () => {
+                btn.isDown = false;
+                bg.clear();
+                bg.fillStyle(BTN_COLOR, BTN_ALPHA);
+                bg.fillCircle(x, y, size / 2);
+            };
+
+            const blurHandler = () => reset();
+            if (typeof window !== 'undefined') {
+                window.addEventListener('blur', blurHandler);
+            }
+
+            let destroyed = false;
+            const destroy = () => {
+                if (destroyed) return;
+                destroyed = true;
+                if (typeof window !== 'undefined') {
+                    window.removeEventListener('blur', blurHandler);
+                }
+                btn.isDown = false;
+                bg?.destroy?.();
+                text?.destroy?.();
+                hitArea?.destroy?.();
+            };
+
+            scene.events?.once?.('shutdown', destroy);
+            scene.events?.once?.('destroy', destroy);
+
+            return Object.assign(btn, { reset, destroy });
         };
 
-        return {
+        const buttons = {
             left: makeBtn(baseX - s, baseY, '◀'),
             up: makeBtn(baseX, baseY - s, '▲'),
             right: makeBtn(baseX + s, baseY, '▶'),
             down: makeBtn(baseX, baseY + s, '▼'),
         };
+
+        const redrawIdle = (btn: TouchButton, x: number, y: number) => {
+            btn.isDown = false;
+            btn.bg.clear();
+            btn.bg.fillStyle(BTN_COLOR, BTN_ALPHA);
+            btn.bg.fillRoundedRect(
+                x - BTN_SIZE / 2,
+                y - BTN_SIZE / 2,
+                BTN_SIZE,
+                BTN_SIZE,
+                10,
+            );
+        };
+
+        const reset = () => {
+            redrawIdle(buttons.left, baseX - s, baseY);
+            redrawIdle(buttons.up, baseX, baseY - s);
+            redrawIdle(buttons.right, baseX + s, baseY);
+            redrawIdle(buttons.down, baseX, baseY + s);
+        };
+
+        const blurHandler = () => reset();
+        if (typeof window !== 'undefined') {
+            window.addEventListener('blur', blurHandler);
+        }
+
+        let destroyed = false;
+        const destroy = () => {
+            if (destroyed) return;
+            destroyed = true;
+            if (typeof window !== 'undefined') {
+                window.removeEventListener('blur', blurHandler);
+            }
+            for (const key of ['left', 'up', 'right', 'down'] as const) {
+                const btn = buttons[key];
+                btn.isDown = false;
+                btn.bg?.destroy?.();
+                btn.label?.destroy?.();
+                btn.hitArea?.destroy?.();
+            }
+        };
+
+        scene.events?.once?.('shutdown', destroy);
+        scene.events?.once?.('destroy', destroy);
+
+        return { ...buttons, reset, destroy };
     },
 
     /**
@@ -182,7 +257,35 @@ export const TouchControls = {
             bg.fillCircle(x, y, size / 2);
         });
 
-        return btn;
+        const reset = () => {
+            btn.isDown = false;
+            bg.clear();
+            bg.fillStyle(BTN_COLOR, BTN_ALPHA);
+            bg.fillCircle(x, y, size / 2);
+        };
+
+        const blurHandler = () => reset();
+        if (typeof window !== 'undefined') {
+            window.addEventListener('blur', blurHandler);
+        }
+
+        let destroyed = false;
+        const destroy = () => {
+            if (destroyed) return;
+            destroyed = true;
+            if (typeof window !== 'undefined') {
+                window.removeEventListener('blur', blurHandler);
+            }
+            btn.isDown = false;
+            bg?.destroy?.();
+            text?.destroy?.();
+            hitArea?.destroy?.();
+        };
+
+        scene.events?.once?.('shutdown', destroy);
+        scene.events?.once?.('destroy', destroy);
+
+        return Object.assign(btn, { reset, destroy });
     },
 
     /**
@@ -194,7 +297,8 @@ export const TouchControls = {
     ) => {
         if (!TouchControls.hasTouch(scene)) return null;
 
-        const y = field.y + field.h - 50;
+        const bottomMargin = 48;
+        const y = field.y + field.h - 30 - bottomMargin;
         const leftX = field.x + 56;
         const rightX = field.x + 146;
 
@@ -250,12 +354,75 @@ export const TouchControls = {
                 bg.fillRoundedRect(x - 35, y - 30, 70, 60, 10);
             });
 
-            return btn;
+            const reset = () => {
+                btn.isDown = false;
+                bg.clear();
+                bg.fillStyle(BTN_COLOR, BTN_ALPHA);
+                bg.fillCircle(x, y, size / 2);
+            };
+
+            const blurHandler = () => reset();
+            if (typeof window !== 'undefined') {
+                window.addEventListener('blur', blurHandler);
+            }
+
+            let destroyed = false;
+            const destroy = () => {
+                if (destroyed) return;
+                destroyed = true;
+                if (typeof window !== 'undefined') {
+                    window.removeEventListener('blur', blurHandler);
+                }
+                btn.isDown = false;
+                bg?.destroy?.();
+                text?.destroy?.();
+                hitArea?.destroy?.();
+            };
+
+            scene.events?.once?.('shutdown', destroy);
+            scene.events?.once?.('destroy', destroy);
+
+            return Object.assign(btn, { reset, destroy });
         };
 
-        return {
-            left: makeBtn(leftX, '◀'),
-            right: makeBtn(rightX, '▶'),
+        const left = makeBtn(leftX, '◀');
+        const right = makeBtn(rightX, '▶');
+
+        const redrawIdle = (btn: TouchButton, x: number) => {
+            btn.isDown = false;
+            btn.bg.clear();
+            btn.bg.fillStyle(BTN_COLOR, BTN_ALPHA);
+            btn.bg.fillRoundedRect(x - 35, y - 30, 70, 60, 10);
         };
+
+        const reset = () => {
+            redrawIdle(left, leftX);
+            redrawIdle(right, rightX);
+        };
+
+        const blurHandler = () => reset();
+        if (typeof window !== 'undefined') {
+            window.addEventListener('blur', blurHandler);
+        }
+
+        let destroyed = false;
+        const destroy = () => {
+            if (destroyed) return;
+            destroyed = true;
+            if (typeof window !== 'undefined') {
+                window.removeEventListener('blur', blurHandler);
+            }
+            for (const btn of [left, right]) {
+                btn.isDown = false;
+                btn.bg?.destroy?.();
+                btn.label?.destroy?.();
+                btn.hitArea?.destroy?.();
+            }
+        };
+
+        scene.events?.once?.('shutdown', destroy);
+        scene.events?.once?.('destroy', destroy);
+
+        return { left, right, reset, destroy };
     },
 };

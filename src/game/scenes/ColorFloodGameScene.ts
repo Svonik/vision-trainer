@@ -20,12 +20,12 @@ const GRID_CONFIG = {
     pro: { size: 10, maxMoves: 24 },
 };
 
-// 6 dichoptic types: 3 red-tinted (left eye), 3 cyan-tinted (right eye)
-// Each type has a unique shape for accessibility
+// 6 dichoptic types: 3 colorA (fellow eye), 3 colorB (amblyopic eye)
+// Each type has a unique geometric shape + black cutout pattern
 const TYPE_COUNT = 6;
 
 // Shape draw functions keyed by type index (0-5)
-// 0-2: colorA (e.g. red), 3-5: colorB (e.g. cyan)
+// 0-2: colorA (fellow eye), 3-5: colorB (amblyopic eye)
 const SHAPE_NAMES = [
     'square',
     'circle',
@@ -35,8 +35,9 @@ const SHAPE_NAMES = [
     'hexagon',
 ];
 
-// Brightness variants: light, medium, dark
-const BRIGHTNESS_MULT = [1.0, 0.7, 0.45];
+// Internal cutout pattern per channel subtype (0..2) so subtypes remain
+// clearly distinct at 15%-50% fellow-eye contrast without dimming alpha.
+const SUBTYPE_CUTOUTS = ['dot', 'ring', 'cross'];
 
 export default class ColorFloodGameScene extends DichopticScene {
     constructor() {
@@ -64,14 +65,14 @@ export default class ColorFloodGameScene extends DichopticScene {
                 }
             }
         };
-        this.reactPauseHandler = (data) => {
+        this.reactPauseHandler = (payload) => {
             if (
-                data?.source === 'react' &&
+                payload?.source === 'react' &&
                 this.safetyTimer &&
                 !this.countdownActive &&
                 !this.gameEnded
             ) {
-                this.togglePause();
+                this.togglePause(payload);
             }
         };
 
@@ -115,7 +116,7 @@ export default class ColorFloodGameScene extends DichopticScene {
 
         // Frame
         GameVisuals.drawBgGrid(this, fx, fy, fw, fh);
-        GameVisuals.styledBorder(this, fx, fy, fw, fh);
+        this.drawBinocularFusionFrame(this.field);
 
         // HUD
         this.movesUsed = 0;
@@ -129,7 +130,10 @@ export default class ColorFloodGameScene extends DichopticScene {
                 fontFamily: 'Arial, sans-serif',
             })
             .setInteractive({ useHandCursor: true });
-        pauseBtn.on('pointerup', () => this.togglePause());
+        pauseBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.togglePause();
+        });
 
         // Build grid data
         this.grid = this.buildGrid();
@@ -204,21 +208,23 @@ export default class ColorFloodGameScene extends DichopticScene {
         });
     }
 
-    // --- Type colors: 3 shades colorA + 3 shades colorB ---
+    // --- Type colors: 3 subtypes colorA (fellow) + 3 subtypes colorB (amblyopic) ---
     buildTypeColors() {
         const colors = [];
         for (let i = 0; i < 3; i++) {
             colors.push({
                 color: this.colorA,
-                alpha: this.alphaA * BRIGHTNESS_MULT[i],
+                alpha: this.alphaA,
                 isColorA: true,
+                subtype: i,
             });
         }
         for (let i = 0; i < 3; i++) {
             colors.push({
                 color: this.colorB,
-                alpha: this.alphaB * BRIGHTNESS_MULT[i],
+                alpha: this.alphaB,
                 isColorA: false,
+                subtype: i,
             });
         }
         return colors;
@@ -343,21 +349,34 @@ export default class ColorFloodGameScene extends DichopticScene {
         }
     }
 
-    // --- Draw a single cell: colored bg + shape ---
-    drawCell(gfx, cx, cy, size, typeIdx) {
+    // --- Draw a single cell: colored bg + border + shape with black cutout ---
+    drawCell(gfx, cx, cy, size, typeIdx, inFlood = false) {
         gfx.clear();
         const tc = this.typeColors[typeIdx];
         const half = size / 2 - 1;
 
-        // Background fill
-        gfx.fillStyle(tc.color, tc.alpha * 0.3);
+        // Background fill at 0.55 * alpha
+        gfx.fillStyle(tc.color, tc.alpha * 0.55);
         gfx.fillRect(cx - half, cy - half, half * 2, half * 2);
 
-        // Border
-        gfx.lineStyle(1, tc.color, tc.alpha * 0.5);
-        gfx.strokeRect(cx - half, cy - half, half * 2, half * 2);
+        // Crisp channel-pure stroke border at 1.0 * alpha
+        if (inFlood) {
+            gfx.lineStyle(2, tc.color, tc.alpha);
+            gfx.strokeRect(cx - half, cy - half, half * 2, half * 2);
+            // Subtle dark-inset border to mark the active flood region without white
+            gfx.lineStyle(1.5, COLORS.BLACK, 0.9);
+            gfx.strokeRect(
+                cx - half + 2,
+                cy - half + 2,
+                half * 2 - 4,
+                half * 2 - 4,
+            );
+        } else {
+            gfx.lineStyle(1, tc.color, tc.alpha);
+            gfx.strokeRect(cx - half, cy - half, half * 2, half * 2);
+        }
 
-        // Shape in center
+        // Shape + internal black cutout pattern in center
         this.drawShape(
             gfx,
             SHAPE_NAMES[typeIdx],
@@ -366,13 +385,13 @@ export default class ColorFloodGameScene extends DichopticScene {
             size * 0.25,
             tc.color,
             tc.alpha,
+            tc.subtype,
         );
     }
 
-    // --- Draw shape by name ---
-    drawShape(gfx, shape, x, y, s, color, alpha) {
+    // --- Draw shape by name with internal #000000 cutout ---
+    drawShape(gfx, shape, x, y, s, color, alpha, subtype = 0) {
         gfx.fillStyle(color, alpha);
-        gfx.lineStyle(1.5, color, alpha);
 
         switch (shape) {
             case 'square':
@@ -431,6 +450,24 @@ export default class ColorFloodGameScene extends DichopticScene {
             default:
                 gfx.fillCircle(x, y, s);
         }
+
+        // Internal #000000 cutout pattern to differentiate subtypes cleanly
+        const cy = shape === 'triangle' ? y + s * 0.22 : y;
+        const pattern = SUBTYPE_CUTOUTS[subtype] || 'dot';
+        const strokeW = Math.max(1.5, s * 0.2);
+
+        if (pattern === 'dot') {
+            gfx.fillStyle(COLORS.BLACK, 1);
+            gfx.fillCircle(x, cy, Math.max(2, s * 0.24));
+        } else if (pattern === 'ring') {
+            gfx.lineStyle(strokeW, COLORS.BLACK, 1);
+            gfx.strokeCircle(x, cy, Math.max(2.5, s * 0.36));
+        } else {
+            const arm = Math.max(2.5, s * 0.36);
+            gfx.lineStyle(strokeW, COLORS.BLACK, 1);
+            gfx.lineBetween(x - arm, cy, x + arm, cy);
+            gfx.lineBetween(x, cy - arm, x, cy + arm);
+        }
     }
 
     // --- Render 6 type-selection buttons at bottom ---
@@ -476,15 +513,15 @@ export default class ColorFloodGameScene extends DichopticScene {
         const tc = this.typeColors[typeIdx];
         const half = size / 2 - 1;
 
+        // Background
+        gfx.fillStyle(tc.color, hovered ? tc.alpha * 0.55 : tc.alpha * 0.35);
+        gfx.fillRect(cx - half, cy - half, half * 2, half * 2);
+
         // Border
-        const borderAlpha = hovered ? tc.alpha * 0.9 : tc.alpha * 0.5;
+        const borderAlpha = tc.alpha;
         const borderWidth = hovered ? 2 : 1;
         gfx.lineStyle(borderWidth, tc.color, borderAlpha);
         gfx.strokeRect(cx - half, cy - half, half * 2, half * 2);
-
-        // Background
-        gfx.fillStyle(tc.color, hovered ? tc.alpha * 0.2 : tc.alpha * 0.1);
-        gfx.fillRect(cx - half, cy - half, half * 2, half * 2);
 
         // Shape
         this.drawShape(
@@ -495,47 +532,23 @@ export default class ColorFloodGameScene extends DichopticScene {
             size * 0.22,
             tc.color,
             tc.alpha,
+            tc.subtype,
         );
     }
 
-    // --- Update flood highlight: brighter borders for flood region cells ---
+    // --- Update flood highlight: channel-pure border + dark inset for flood region ---
     updateFloodHighlight() {
         for (const obj of this.cellObjects) {
             const key = `${obj.r},${obj.c}`;
             const typeIdx = this.grid[obj.r][obj.c];
-            const tc = this.typeColors[typeIdx];
             const inFlood = this.floodRegion.has(key);
-
-            obj.gfx.clear();
-            const half = this.cellSize / 2 - 1;
-
-            // Background
-            const bgAlpha = inFlood ? tc.alpha * 0.45 : tc.alpha * 0.3;
-            obj.gfx.fillStyle(tc.color, bgAlpha);
-            obj.gfx.fillRect(obj.cx - half, obj.cy - half, half * 2, half * 2);
-
-            // Border — flood region gets white highlight
-            if (inFlood) {
-                obj.gfx.lineStyle(1.5, COLORS.WHITE, 0.25);
-            } else {
-                obj.gfx.lineStyle(1, tc.color, tc.alpha * 0.5);
-            }
-            obj.gfx.strokeRect(
-                obj.cx - half,
-                obj.cy - half,
-                half * 2,
-                half * 2,
-            );
-
-            // Shape
-            this.drawShape(
+            this.drawCell(
                 obj.gfx,
-                SHAPE_NAMES[typeIdx],
                 obj.cx,
                 obj.cy,
-                this.cellSize * 0.25,
-                tc.color,
-                tc.alpha,
+                this.cellSize,
+                typeIdx,
+                inFlood,
             );
         }
     }
@@ -610,12 +623,14 @@ export default class ColorFloodGameScene extends DichopticScene {
                     (o) => o.r === r && o.c === c,
                 );
                 if (obj) {
-                    GameVFX.flash(
+                    const tc = this.typeColors[this.grid[r][c]];
+                    GameVFX.channelFlash(
                         this,
                         obj.cx,
                         obj.cy,
-                        this.cellSize - 2,
-                        this.cellSize - 2,
+                        this.cellSize * 0.45,
+                        tc.color,
+                        tc.alpha,
                         200,
                     );
                 }
@@ -647,10 +662,11 @@ export default class ColorFloodGameScene extends DichopticScene {
     }
 
     // --- Pause ---
-    togglePause() {
+    togglePause(payload) {
         this.isPaused = !this.isPaused;
         if (this.isPaused) {
             this.safetyTimer.pause();
+            if (!this.shouldOpenPhaserPauseMenu(payload)) return;
             this.showPauseMenu();
         } else {
             this.safetyTimer.resume();
@@ -729,6 +745,7 @@ export default class ColorFloodGameScene extends DichopticScene {
     nextLevel() {
         this.level++;
         this.isLocked = true;
+        this.safetyTimer?.pause();
 
         const cx = this.field.x + this.field.w / 2;
         const cy = this.field.y + this.field.h / 2;
@@ -755,6 +772,7 @@ export default class ColorFloodGameScene extends DichopticScene {
             hold: 1500,
             onComplete: () => {
                 levelText.destroy();
+                if (!this.scene.isActive() || this.gameEnded) return;
                 this.resetForNextLevel();
             },
         });
@@ -781,6 +799,9 @@ export default class ColorFloodGameScene extends DichopticScene {
         this.renderGrid();
         this.updateFloodHighlight();
         this.isLocked = false;
+        if (!this.isPaused && !this.gameEnded) {
+            this.safetyTimer?.resume();
+        }
     }
 
     // --- End game ---
@@ -790,6 +811,7 @@ export default class ColorFloodGameScene extends DichopticScene {
 
         this.safetyTimer.stop();
 
+        const stats = this.getDichopticStats();
         const totalCells = this.gridSize * this.gridSize;
         const result = {
             game: 'colorflood',
@@ -810,10 +832,10 @@ export default class ColorFloodGameScene extends DichopticScene {
             eye_config: this.settings.eyeConfig,
             level: this.level,
             completed: won,
-            fellow_contrast_start: this.getDichopticStats().fellowContrastStart,
-            fellow_contrast_end: this.getDichopticStats().fellowContrastEnd,
-            window_accuracy: this.getDichopticStats().accuracy,
-            total_trials: this.getDichopticStats().totalTrials,
+            fellow_contrast_start: stats.fellowContrastStart,
+            fellow_contrast_end: stats.fellowContrastEnd,
+            window_accuracy: stats.accuracy,
+            total_trials: stats.totalTrials,
         };
 
         EventBus.emit('game-complete', { result, settings: this.settings });
@@ -833,7 +855,9 @@ export default class ColorFloodGameScene extends DichopticScene {
         }
 
         const elapsed = this.safetyTimer.getElapsedMs();
-        this.emitTimerTick(elapsed);
+        if (!this.isPaused && !this.gameEnded) {
+            this.emitTimerTick(elapsed);
+        }
         // HUD update
         const movesRemaining = this.maxMoves - this.movesUsed;
         if (this.hud) {

@@ -62,7 +62,7 @@ export default class KnifeHitGameScene extends DichopticScene {
                 !this.countdownActive &&
                 !this.gameEnded
             ) {
-                this.togglePause();
+                this.togglePause(data);
             }
         };
 
@@ -135,7 +135,10 @@ export default class KnifeHitGameScene extends DichopticScene {
         this.targetY = fy + fh * 0.35;
         this.targetAngle = 0;
 
-        this.targetGfx = this.add.graphics();
+        this.targetGfx = this.add.graphics({
+            x: this.targetX,
+            y: this.targetY,
+        });
         this.drawTarget();
 
         // ── Stuck knives container ──
@@ -158,7 +161,11 @@ export default class KnifeHitGameScene extends DichopticScene {
                 fontFamily: 'Arial, sans-serif',
             })
             .setInteractive({ useHandCursor: true });
-        pauseBtn.on('pointerup', () => this.togglePause());
+        pauseBtn.on('pointerup', (pointer, _lx, _ly, event) => {
+            pointer?.event?.stopPropagation?.();
+            event?.stopPropagation?.();
+            this.togglePause();
+        });
 
         // ── Input ──
         this.resumeGraceUntil = 0;
@@ -243,29 +250,44 @@ export default class KnifeHitGameScene extends DichopticScene {
         this.targetGfx.clear();
         // Outer glow
         this.targetGfx.fillStyle(COLORS.GRAY, 0.06);
-        this.targetGfx.fillCircle(
-            this.targetX,
-            this.targetY,
-            TARGET_RADIUS + 10,
-        );
+        this.targetGfx.fillCircle(0, 0, TARGET_RADIUS + 10);
         // Main circle
         this.targetGfx.fillStyle(COLORS.GRAY, 0.25);
-        this.targetGfx.fillCircle(this.targetX, this.targetY, TARGET_RADIUS);
+        this.targetGfx.fillCircle(0, 0, TARGET_RADIUS);
         // Inner rings for texture
         this.targetGfx.lineStyle(1, COLORS.GRAY, 0.15);
-        this.targetGfx.strokeCircle(
-            this.targetX,
-            this.targetY,
-            TARGET_RADIUS * 0.7,
-        );
-        this.targetGfx.strokeCircle(
-            this.targetX,
-            this.targetY,
-            TARGET_RADIUS * 0.4,
-        );
+        this.targetGfx.strokeCircle(0, 0, TARGET_RADIUS * 0.7);
+        this.targetGfx.strokeCircle(0, 0, TARGET_RADIUS * 0.4);
+        // Radial neutral-gray spoke notches/ticks so rotation is clearly visible
+        const spokeCount = 8;
+        for (let i = 0; i < spokeCount; i++) {
+            const rad = (Math.PI * 2 * i) / spokeCount;
+            const cos = Math.cos(rad);
+            const sin = Math.sin(rad);
+            this.targetGfx.lineStyle(2, COLORS.GRAY, 0.35);
+            this.targetGfx.beginPath();
+            this.targetGfx.moveTo(
+                cos * TARGET_RADIUS * 0.22,
+                sin * TARGET_RADIUS * 0.22,
+            );
+            this.targetGfx.lineTo(
+                cos * TARGET_RADIUS * 0.66,
+                sin * TARGET_RADIUS * 0.66,
+            );
+            this.targetGfx.strokePath();
+
+            this.targetGfx.lineStyle(3, COLORS.GRAY, 0.45);
+            this.targetGfx.beginPath();
+            this.targetGfx.moveTo(
+                cos * TARGET_RADIUS * 0.82,
+                sin * TARGET_RADIUS * 0.82,
+            );
+            this.targetGfx.lineTo(cos * TARGET_RADIUS, sin * TARGET_RADIUS);
+            this.targetGfx.strokePath();
+        }
         // Center dot
         this.targetGfx.fillStyle(COLORS.GRAY, 0.4);
-        this.targetGfx.fillCircle(this.targetX, this.targetY, 4);
+        this.targetGfx.fillCircle(0, 0, 4);
     }
 
     drawWaitingKnife() {
@@ -429,11 +451,17 @@ export default class KnifeHitGameScene extends DichopticScene {
 
         SynthSounds.hit();
 
-        // Particle burst at the impact point on target edge
-        const rad = Phaser.Math.DegToRad(angleDeg - 90);
-        const impactX = this.targetX + Math.cos(rad) * TARGET_RADIUS;
-        const impactY = this.targetY + Math.sin(rad) * TARGET_RADIUS;
-        GameVFX.particleBurst(this, impactX, impactY, this.knifeColor, 6);
+        // Particle burst & popup at the actual impact point (bottom of target: screen 180 deg)
+        const impactX = this.targetX;
+        const impactY = this.targetY + TARGET_RADIUS;
+        GameVFX.particleBurst(
+            this,
+            impactX,
+            impactY,
+            this.knifeColor,
+            6,
+            this.knifeAlpha,
+        );
         GameVFX.scorePopup(this, impactX, impactY - 10);
 
         this.recordDichopticTrial(true);
@@ -460,12 +488,13 @@ export default class KnifeHitGameScene extends DichopticScene {
         }
 
         // Animate the knife falling away
-        const fallKnife = this.add.graphics();
         const x = this.waitingKnifeX;
+        const fallStartY = this.targetY + TARGET_RADIUS - KNIFE_LENGTH / 2;
+        const fallKnife = this.add.graphics({ x, y: fallStartY });
         fallKnife.fillStyle(this.knifeColor, this.knifeAlpha);
         fallKnife.fillRect(
-            x - KNIFE_WIDTH / 2,
-            this.targetY + TARGET_RADIUS - KNIFE_LENGTH,
+            -KNIFE_WIDTH / 2,
+            -KNIFE_LENGTH / 2,
             KNIFE_WIDTH,
             KNIFE_LENGTH,
         );
@@ -479,10 +508,12 @@ export default class KnifeHitGameScene extends DichopticScene {
             ease: 'Power2',
             onUpdate: () => {
                 fallKnife.clear();
-                fallKnife.fillStyle(this.knifeColor, this.knifeAlpha * 0.6);
+                fallKnife.setPosition(x, fallStartY + fallObj.y);
+                fallKnife.setRotation(fallObj.rotation);
+                fallKnife.fillStyle(this.knifeColor, this.knifeAlpha);
                 fallKnife.fillRect(
-                    x - KNIFE_WIDTH / 2,
-                    this.targetY + TARGET_RADIUS + fallObj.y,
+                    -KNIFE_WIDTH / 2,
+                    -KNIFE_LENGTH / 2,
                     KNIFE_WIDTH,
                     KNIFE_LENGTH,
                 );
@@ -504,6 +535,8 @@ export default class KnifeHitGameScene extends DichopticScene {
     nextLevel() {
         this.level++;
         this.isPaused = true;
+        this.safetyTimer?.pause();
+        if (this.directionTimer) this.directionTimer.paused = true;
 
         const cx = this.field.x + this.field.w / 2;
         const cy = this.field.y + this.field.h / 2;
@@ -536,6 +569,10 @@ export default class KnifeHitGameScene extends DichopticScene {
             onComplete: () => {
                 levelText.destroy();
                 this.isPaused = false;
+                if (!this.gameEnded) {
+                    this.safetyTimer?.resume();
+                    if (this.directionTimer) this.directionTimer.paused = false;
+                }
                 this.resetForNextLevel();
             },
         });
@@ -617,6 +654,9 @@ export default class KnifeHitGameScene extends DichopticScene {
 
         // Rotate target (frame-rate independent: baseline 60fps = 16.667ms)
         this.targetAngle += this.currentRotationSpeed * (delta / (1000 / 60));
+        if (this.targetGfx) {
+            this.targetGfx.setAngle(this.targetAngle);
+        }
 
         // Redraw stuck knives at new rotation
         this.redrawStuckKnives();
@@ -643,12 +683,14 @@ export default class KnifeHitGameScene extends DichopticScene {
     }
 
     // ── Pause ─────────────────────────────────────────────────────────
-    togglePause() {
+    togglePause(payload) {
         this.isPaused = !this.isPaused;
         if (this.isPaused) {
             this.safetyTimer.pause();
             if (this.directionTimer) this.directionTimer.paused = true;
-            this.showPauseMenu();
+            if (this.shouldOpenPhaserPauseMenu(payload)) {
+                this.showPauseMenu();
+            }
         } else {
             this.resumeGraceUntil = this.time.now + 80;
             this.safetyTimer.resume();
@@ -667,7 +709,8 @@ export default class KnifeHitGameScene extends DichopticScene {
         const bg = this.add
             .rectangle(cx, cy, 300, 200, COLORS.BLACK, 0.85)
             .setStrokeStyle(2, COLORS.GRAY)
-            .setDepth(1000);
+            .setDepth(1000)
+            .setInteractive();
         const title = this.add
             .text(cx, cy - 50, t('game.pause'), {
                 fontSize: '24px',
@@ -690,8 +733,9 @@ export default class KnifeHitGameScene extends DichopticScene {
             })
             .setOrigin(0.5)
             .setDepth(1002);
-        resumeBtn.on('pointerup', (pointer) => {
+        resumeBtn.on('pointerup', (pointer, _lx, _ly, event) => {
             pointer?.event?.stopPropagation?.();
+            event?.stopPropagation?.();
             this.togglePause();
         });
 
@@ -708,7 +752,11 @@ export default class KnifeHitGameScene extends DichopticScene {
             })
             .setOrigin(0.5)
             .setDepth(1002);
-        quitBtn.on('pointerup', () => this.endGame(false));
+        quitBtn.on('pointerup', (pointer, _lx, _ly, event) => {
+            pointer?.event?.stopPropagation?.();
+            event?.stopPropagation?.();
+            this.endGame(false);
+        });
 
         this.pauseOverlay = [
             bg,

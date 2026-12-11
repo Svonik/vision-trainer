@@ -132,7 +132,7 @@ export default class PacmanGameScene extends DichopticScene {
                 !this.countdownActive &&
                 !this.gameEnded
             ) {
-                this.togglePause();
+                this.togglePause(data);
             }
         };
 
@@ -224,7 +224,11 @@ export default class PacmanGameScene extends DichopticScene {
                 fontFamily: 'Arial, sans-serif',
             })
             .setInteractive({ useHandCursor: true });
-        pauseBtn.on('pointerup', () => this.togglePause());
+        pauseBtn.on('pointerup', (pointer, _lx, _ly, event) => {
+            pointer?.event?.stopPropagation?.();
+            event?.stopPropagation?.();
+            this.togglePause();
+        });
 
         // Touch controls
         this.touchDPad = TouchControls.createDPad(this, this.field);
@@ -327,7 +331,6 @@ export default class PacmanGameScene extends DichopticScene {
         // Draw walls (gray — both eyes)
         this.mazeGraphics = this.add.graphics();
         this.mazeGraphics.fillStyle(COLORS.GRAY, 0.25);
-        this.mazeGraphics.lineStyle(1, COLORS.GRAY, 0.4);
 
         for (let r = 0; r < ROWS; r++) {
             for (let c = 0; c < COLS; c++) {
@@ -533,7 +536,7 @@ export default class PacmanGameScene extends DichopticScene {
         this.powerModeTimer = 0;
     }
 
-    drawGhostBody(gfx, x, y, radius, color, alpha) {
+    drawGhostBody(gfx, x, y, radius, color, alpha, frightened = false) {
         gfx.clear();
         gfx.fillStyle(color, alpha);
         // Rounded top + wavy bottom
@@ -547,17 +550,68 @@ export default class PacmanGameScene extends DichopticScene {
             const sx = x - radius + s * segW + segW / 2;
             gfx.fillCircle(sx, waveY, segW / 2);
         }
+
+        if (frightened) {
+            // Hollow #000000 inner cutout so amblyopic ghosts stay at 1.0 alpha
+            // while remaining unmistakably distinct when frightened.
+            const inner = radius * 0.68;
+            gfx.fillStyle(0x000000, 1);
+            gfx.fillCircle(x, y - radius * 0.2, inner);
+            gfx.fillRect(x - inner, y - radius * 0.2, inner * 2, radius * 0.85);
+        }
     }
 
     drawGhostEyes(gfx, x, y, radius, frightened) {
         gfx.clear();
-        // Keep ghost eyes strictly on the amblyopic channel (dark cutouts on
-        // amblyopicColor body — never 0xffffff white which leaks to fellow eye).
-        gfx.fillStyle(0x000000, 1);
         if (frightened) {
-            gfx.fillCircle(x - radius * 0.3, y - radius * 0.25, radius * 0.14);
-            gfx.fillCircle(x + radius * 0.3, y - radius * 0.25, radius * 0.14);
+            // Inside the #000000 hollow cutout, render flashing eyes and wavy
+            // frightened mouth strictly on the amblyopic channel at 1.0 alpha.
+            const flashOn = Math.floor((this.time?.now ?? 0) / 180) % 2 === 0;
+            gfx.fillStyle(this.ballColor, this.ballAlpha);
+            if (flashOn) {
+                gfx.fillCircle(
+                    x - radius * 0.28,
+                    y - radius * 0.25,
+                    radius * 0.14,
+                );
+                gfx.fillCircle(
+                    x + radius * 0.28,
+                    y - radius * 0.25,
+                    radius * 0.14,
+                );
+            } else {
+                const slitW = radius * 0.24;
+                const slitH = Math.max(2, radius * 0.08);
+                gfx.fillRect(
+                    x - radius * 0.28 - slitW / 2,
+                    y - radius * 0.25 - slitH / 2,
+                    slitW,
+                    slitH,
+                );
+                gfx.fillRect(
+                    x + radius * 0.28 - slitW / 2,
+                    y - radius * 0.25 - slitH / 2,
+                    slitW,
+                    slitH,
+                );
+            }
+
+            // Wavy frightened mouth
+            const mouthY = y + radius * 0.18;
+            const mouthW = radius * 0.42;
+            const amp = radius * 0.1;
+            gfx.lineStyle(2, this.ballColor, this.ballAlpha);
+            gfx.beginPath();
+            gfx.moveTo(x - mouthW, mouthY);
+            gfx.lineTo(x - mouthW * 0.5, mouthY - amp);
+            gfx.lineTo(x, mouthY + amp);
+            gfx.lineTo(x + mouthW * 0.5, mouthY - amp);
+            gfx.lineTo(x + mouthW, mouthY);
+            gfx.strokePath();
         } else {
+            // Keep ghost eyes strictly on the amblyopic channel (dark cutouts on
+            // amblyopicColor body — never 0xffffff white which leaks to fellow eye).
+            gfx.fillStyle(0x000000, 1);
             gfx.fillCircle(x - radius * 0.3, y - radius * 0.3, radius * 0.18);
             gfx.fillCircle(x + radius * 0.3, y - radius * 0.3, radius * 0.18);
         }
@@ -858,40 +912,23 @@ export default class PacmanGameScene extends DichopticScene {
             visualY = this.cellToY(ghost.row);
         }
 
-        if (ghost.frightened) {
-            // Frightened ghost remains strictly on the amblyopic channel (lowered alpha)
-            this.drawGhostBody(
-                ghost.body,
-                visualX,
-                visualY,
-                ghost.radius,
-                this.ballColor,
-                0.45,
-            );
-            this.drawGhostEyes(
-                ghost.eyes,
-                visualX,
-                visualY,
-                ghost.radius,
-                true,
-            );
-        } else {
-            this.drawGhostBody(
-                ghost.body,
-                visualX,
-                visualY,
-                ghost.radius,
-                this.ballColor,
-                this.ballAlpha,
-            );
-            this.drawGhostEyes(
-                ghost.eyes,
-                visualX,
-                visualY,
-                ghost.radius,
-                false,
-            );
-        }
+        // Amblyopic-eye ghosts ALWAYS stay at 1.0 alpha even when frightened.
+        this.drawGhostBody(
+            ghost.body,
+            visualX,
+            visualY,
+            ghost.radius,
+            this.ballColor,
+            this.ballAlpha,
+            ghost.frightened,
+        );
+        this.drawGhostEyes(
+            ghost.eyes,
+            visualX,
+            visualY,
+            ghost.radius,
+            ghost.frightened,
+        );
     }
 
     respawnGhost(ghost) {
@@ -1005,7 +1042,7 @@ export default class PacmanGameScene extends DichopticScene {
         const gy = this.cellToY(ghost.row);
         SynthSounds.score();
         GameVFX.scorePopup(this, gx, gy - 10, `+${GHOST_EATEN_BONUS}`);
-        GameVFX.particleBurst(this, gx, gy, this.ballColor, 6);
+        GameVFX.particleBurst(this, gx, gy, this.ballColor, 6, this.ballAlpha);
 
         this.recordDichopticTrial(true);
     }
@@ -1023,6 +1060,7 @@ export default class PacmanGameScene extends DichopticScene {
             this.pacmanObj.y,
             this.platformColor,
             8,
+            this.platformAlpha,
         );
 
         this.recordDichopticTrial(false);
@@ -1081,6 +1119,7 @@ export default class PacmanGameScene extends DichopticScene {
     onLevelClear() {
         this.isLevelTransition = true;
         this.level++;
+        this.safetyTimer?.pause();
 
         const cx = this.field.x + this.field.w / 2;
         const cy = this.field.y + this.field.h / 2;
@@ -1108,6 +1147,9 @@ export default class PacmanGameScene extends DichopticScene {
             onComplete: () => {
                 levelText.destroy();
                 this.isLevelTransition = false;
+                if (!this.isPaused && !this.gameEnded) {
+                    this.safetyTimer?.resume();
+                }
                 this.buildMaze();
             },
         });
@@ -1115,12 +1157,14 @@ export default class PacmanGameScene extends DichopticScene {
 
     // --- Pause ---
 
-    togglePause() {
+    togglePause(payload) {
         this.isPaused = !this.isPaused;
         if (this.isPaused) {
             this.safetyTimer.pause();
             this.input.setDefaultCursor('default');
-            this.showPauseMenu();
+            if (this.shouldOpenPhaserPauseMenu(payload)) {
+                this.showPauseMenu();
+            }
         } else {
             this.safetyTimer.resume();
             this.input.setDefaultCursor('none');
@@ -1138,7 +1182,8 @@ export default class PacmanGameScene extends DichopticScene {
         const bg = this.add
             .rectangle(cx, cy, 300, 200, COLORS.BLACK, 0.85)
             .setStrokeStyle(2, COLORS.GRAY)
-            .setDepth(1000);
+            .setDepth(1000)
+            .setInteractive();
         const title = this.add
             .text(cx, cy - 50, t('game.pause'), {
                 fontSize: '24px',
@@ -1161,7 +1206,11 @@ export default class PacmanGameScene extends DichopticScene {
             })
             .setOrigin(0.5)
             .setDepth(1002);
-        resumeBtn.on('pointerup', () => this.togglePause());
+        resumeBtn.on('pointerup', (pointer, _lx, _ly, event) => {
+            pointer?.event?.stopPropagation?.();
+            event?.stopPropagation?.();
+            this.togglePause();
+        });
 
         const quitBtn = this.add
             .rectangle(cx, cy + 60, 200, 40, COLORS.GRAY, 0.2)
@@ -1176,7 +1225,11 @@ export default class PacmanGameScene extends DichopticScene {
             })
             .setOrigin(0.5)
             .setDepth(1002);
-        quitBtn.on('pointerup', () => this.endGame(false));
+        quitBtn.on('pointerup', (pointer, _lx, _ly, event) => {
+            pointer?.event?.stopPropagation?.();
+            event?.stopPropagation?.();
+            this.endGame(false);
+        });
 
         this.pauseOverlay = [
             bg,
@@ -1199,6 +1252,7 @@ export default class PacmanGameScene extends DichopticScene {
         const totalTrials =
             this.totalDotsEaten + this.ghostsEaten + this.totalDeaths;
         const caught = this.totalDotsEaten + this.ghostsEaten;
+        const stats = this.getDichopticStats();
         const result = {
             game: 'pacman',
             timestamp: new Date().toISOString(),
@@ -1216,10 +1270,10 @@ export default class PacmanGameScene extends DichopticScene {
             lives_remaining: this.lives,
             level: this.level,
             completed: won,
-            fellow_contrast_start: this.getDichopticStats().fellowContrastStart,
-            fellow_contrast_end: this.getDichopticStats().fellowContrastEnd,
-            window_accuracy: this.getDichopticStats().accuracy,
-            total_trials: this.getDichopticStats().totalTrials,
+            fellow_contrast_start: stats.fellowContrastStart,
+            fellow_contrast_end: stats.fellowContrastEnd,
+            window_accuracy: stats.accuracy,
+            total_trials: stats.totalTrials,
         };
 
         EventBus.emit('game-complete', { result, settings: this.settings });

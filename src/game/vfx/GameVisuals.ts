@@ -3,8 +3,8 @@
 
 export const GameVisuals = {
     /**
-     * Draw a circle with soft outer glow (same color, lower alpha)
-     * Returns the container with all visual layers
+     * Draw a circle with a non-overlapping exterior halo stroke so dimming a
+     * fellow-eye Container never double-composites stacked core fills.
      */
     glowCircle: (
         scene: Phaser.Scene,
@@ -15,33 +15,20 @@ export const GameVisuals = {
         alpha: number = 1,
     ): Phaser.GameObjects.Container => {
         const container = scene.add.container(x, y);
-        // Outer glow (3 layers, decreasing alpha)
-        container.add(
-            scene.add.circle(0, 0, radius * 2.0, color, alpha * 0.04),
-        );
-        container.add(
-            scene.add.circle(0, 0, radius * 1.5, color, alpha * 0.08),
-        );
-        container.add(
-            scene.add.circle(0, 0, radius * 1.2, color, alpha * 0.12),
-        );
-        // Core body
-        container.add(scene.add.circle(0, 0, radius, color, alpha));
-        // Inner highlight (brighter center)
-        container.add(
-            scene.add.circle(
-                0,
-                0,
-                radius * 0.4,
-                color,
-                Math.min(alpha * 1.3, 1),
-            ),
-        );
+        const g = scene.add.graphics();
+        // Exterior-only halo (does not overlap core radius)
+        g.lineStyle(Math.max(2, radius * 0.25), color, alpha * 0.14);
+        g.strokeCircle(0, 0, radius * 1.15);
+        // Single-pass core body
+        g.fillStyle(color, alpha);
+        g.fillCircle(0, 0, radius);
+        container.add(g);
         return container;
     },
 
     /**
-     * Draw a rectangle with glow effect and rounded corners
+     * Draw a rounded rectangle with a non-overlapping exterior halo stroke so
+     * clinical fellow-eye alpha remains uniform without double-compositing.
      */
     glowRect: (
         scene: Phaser.Scene,
@@ -54,32 +41,25 @@ export const GameVisuals = {
         radius: number = 4,
     ): Phaser.GameObjects.Container => {
         const container = scene.add.container(x, y);
-        // Outer glow
-        const glowG = scene.add.graphics();
-        glowG.fillStyle(color, alpha * 0.06);
-        glowG.fillRoundedRect(
-            -w / 2 - 6,
-            -h / 2 - 6,
-            w + 12,
-            h + 12,
-            radius + 4,
+        const g = scene.add.graphics();
+        // Exterior-only halo
+        g.lineStyle(3, color, alpha * 0.12);
+        g.strokeRoundedRect(
+            -w / 2 - 2.5,
+            -h / 2 - 2.5,
+            w + 5,
+            h + 5,
+            radius + 2,
         );
-        container.add(glowG);
-        // Body
-        const bodyG = scene.add.graphics();
-        bodyG.fillStyle(color, alpha);
-        bodyG.fillRoundedRect(-w / 2, -h / 2, w, h, radius);
-        container.add(bodyG);
-        // Top edge highlight
-        const highlightG = scene.add.graphics();
-        highlightG.fillStyle(color, Math.min(alpha * 1.2, 1));
-        highlightG.fillRoundedRect(-w / 2 + 2, -h / 2, w - 4, 2, 1);
-        container.add(highlightG);
+        // Single-pass body
+        g.fillStyle(color, alpha);
+        g.fillRoundedRect(-w / 2, -h / 2, w, h, radius);
+        container.add(g);
         return container;
     },
 
     /**
-     * Subtle background grid (GRAY, very low alpha — visible to both eyes)
+     * Subtle background grid (neutral GRAY — visible to both eyes as fusion landmark)
      */
     drawBgGrid: (
         scene: Phaser.Scene,
@@ -90,7 +70,7 @@ export const GameVisuals = {
         cellSize: number = 40,
     ) => {
         const g = scene.add.graphics();
-        g.lineStyle(0.5, 0x808080, 0.05);
+        g.lineStyle(0.75, 0x808080, 0.08);
         for (let x = fx; x <= fx + fw; x += cellSize) {
             g.moveTo(x, fy);
             g.lineTo(x, fy + fh);
@@ -104,7 +84,8 @@ export const GameVisuals = {
     },
 
     /**
-     * Decorative border with glowing corners
+     * Binocular neutral-gray border with crisp corner brackets and mid-edge
+     * registration ticks to anchor peripheral fusion across both eyes.
      */
     styledBorder: (
         scene: Phaser.Scene,
@@ -115,11 +96,11 @@ export const GameVisuals = {
     ) => {
         const g = scene.add.graphics();
         // Main border
-        g.lineStyle(1.5, 0x808080, 0.15);
+        g.lineStyle(1.5, 0x808080, 0.28);
         g.strokeRect(fx, fy, fw, fh);
-        // Corner accents (brighter)
+        // Corner L-brackets
         const cornerLen = 20;
-        g.lineStyle(2, 0x808080, 0.3);
+        g.lineStyle(2.5, 0x808080, 0.5);
         // Top-left
         g.moveTo(fx, fy + cornerLen);
         g.lineTo(fx, fy);
@@ -137,11 +118,28 @@ export const GameVisuals = {
         g.lineTo(fx + fw, fy + fh);
         g.lineTo(fx + fw, fy + fh - cornerLen);
         g.strokePath();
-        // Corner dots
-        scene.add.circle(fx, fy, 2, 0x808080, 0.4);
-        scene.add.circle(fx + fw, fy, 2, 0x808080, 0.4);
-        scene.add.circle(fx, fy + fh, 2, 0x808080, 0.4);
-        scene.add.circle(fx + fw, fy + fh, 2, 0x808080, 0.4);
+
+        // Mid-edge binocular registration tick marks
+        const tickLen = 10;
+        const midX = fx + fw / 2;
+        const midY = fy + fh / 2;
+        g.lineStyle(2, 0x808080, 0.38);
+        g.moveTo(midX, fy);
+        g.lineTo(midX, fy + tickLen);
+        g.moveTo(midX, fy + fh);
+        g.lineTo(midX, fy + fh - tickLen);
+        g.moveTo(fx, midY);
+        g.lineTo(fx + tickLen, midY);
+        g.moveTo(fx + fw, midY);
+        g.lineTo(fx + fw - tickLen, midY);
+        g.strokePath();
+
+        // Corner dots drawn directly onto graphics (no unmanaged child objects)
+        g.fillStyle(0x808080, 0.5);
+        g.fillCircle(fx, fy, 2.5);
+        g.fillCircle(fx + fw, fy, 2.5);
+        g.fillCircle(fx, fy + fh, 2.5);
+        g.fillCircle(fx + fw, fy + fh, 2.5);
         return g;
     },
 

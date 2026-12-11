@@ -8,6 +8,12 @@ import { getCalibration } from '../../modules/storage';
 import { getProtocol } from '../../modules/therapyProtocol';
 import { SynthSounds } from '../audio/SynthSounds';
 import { EventBus } from '../EventBus';
+import {
+    drawConcentricTarget,
+    drawLandoltC,
+    drawMarkerRing,
+    drawPrecisionCrosshair,
+} from '../vfx/DichopticShapes';
 import { GameVFX } from '../vfx/GameVFX';
 import { GameVisuals } from '../vfx/GameVisuals';
 import DichopticScene, { resolveEyeChannelColors } from './DichopticScene';
@@ -85,14 +91,9 @@ export default class ShootingGalleryGameScene extends DichopticScene {
                 }
             }
         };
-        this.reactPauseHandler = (data) => {
-            if (
-                data?.source === 'react' &&
-                this.safetyTimer &&
-                !this.countdownActive &&
-                !this.gameEnded
-            ) {
-                this.togglePause();
+        this.reactPauseHandler = (payload) => {
+            if (this.safetyTimer && !this.countdownActive && !this.gameEnded) {
+                this.togglePause(this.shouldOpenPhaserPauseMenu(payload));
             }
         };
 
@@ -155,7 +156,7 @@ export default class ShootingGalleryGameScene extends DichopticScene {
 
         // --- Background (both eyes — gray) ---
         GameVisuals.drawBgGrid(this, fx, fy, fw, fh);
-        GameVisuals.styledBorder(this, fx, fy, fw, fh);
+        this.drawBinocularFusionFrame(this.field);
 
         // Draw lane fences (gray, both eyes)
         this.drawLaneFences();
@@ -169,17 +170,6 @@ export default class ShootingGalleryGameScene extends DichopticScene {
         const ccy = fy + fh / 2;
         GameVisuals.styledCross(this, ccx, ccy, crossSize);
 
-        // Move drifting empty fellow-eye decoy rings and wrap across field
-        for (const d of this.decoyMarkers || []) {
-            d.x += d.speed * dtSec;
-            if (d.speed > 0 && d.x > this.field.x + this.field.w + d.r + 10) {
-                d.x = this.field.x - d.r;
-            } else if (d.speed < 0 && d.x < this.field.x - d.r - 10) {
-                d.x = this.field.x + this.field.w + d.r;
-            }
-            d.ring?.setPosition(d.x, d.y);
-        }
-
         // HUD
         this.hud = GameVisuals.createHUD(this, this.field);
 
@@ -191,7 +181,10 @@ export default class ShootingGalleryGameScene extends DichopticScene {
                 fontFamily: 'Arial, sans-serif',
             })
             .setInteractive({ useHandCursor: true });
-        pauseBtn.on('pointerup', () => this.togglePause());
+        pauseBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.togglePause();
+        });
 
         // Crosshair cursor (other eye color — follows mouse/touch)
         this.crosshair = this.add.graphics();
@@ -207,10 +200,31 @@ export default class ShootingGalleryGameScene extends DichopticScene {
                 );
             }
             if (this.markedTarget?.marker) {
-                this.markedTarget.marker.setAlpha(alpha);
+                this.markedTarget.marker.clear();
+                drawMarkerRing(
+                    this.markedTarget.marker,
+                    0,
+                    0,
+                    this.markedTarget.markerRadius ||
+                        this.markedTarget.radius + MARKER_EXTRA_RADIUS,
+                    this.crosshairColor,
+                    alpha,
+                    'active',
+                );
             }
             for (const d of this.decoyMarkers || []) {
-                d.ring?.setAlpha?.(alpha);
+                if (d.ring) {
+                    d.ring.clear();
+                    drawMarkerRing(
+                        d.ring,
+                        0,
+                        0,
+                        d.r,
+                        this.crosshairColor,
+                        alpha,
+                        'decoy',
+                    );
+                }
             }
         });
 
@@ -339,23 +353,14 @@ export default class ShootingGalleryGameScene extends DichopticScene {
     // --- Draw the crosshair (other eye color) ---
     drawCrosshair(x, y) {
         this.crosshair.clear();
-        this.crosshair.lineStyle(2, this.crosshairColor, this.crosshairAlpha);
-        const size = 14;
-        // Horizontal line
-        this.crosshair.beginPath();
-        this.crosshair.moveTo(x - size, y);
-        this.crosshair.lineTo(x + size, y);
-        this.crosshair.strokePath();
-        // Vertical line
-        this.crosshair.beginPath();
-        this.crosshair.moveTo(x, y - size);
-        this.crosshair.lineTo(x, y + size);
-        this.crosshair.strokePath();
-        // Outer ring
-        this.crosshair.strokeCircle(x, y, size + 4);
-        // Small center dot
-        this.crosshair.fillStyle(this.crosshairColor, this.crosshairAlpha);
-        this.crosshair.fillCircle(x, y, 2);
+        drawPrecisionCrosshair(
+            this.crosshair,
+            x,
+            y,
+            14,
+            this.crosshairColor,
+            this.crosshairAlpha,
+        );
         // Bring crosshair to top
         this.crosshair.setDepth(100);
     }
@@ -393,32 +398,52 @@ export default class ShootingGalleryGameScene extends DichopticScene {
             Math.round(ttype.radius * levelRadiusShrink),
         );
 
-        // Create target visual (target eye color)
-        const visual = GameVisuals.glowCircle(
-            this,
-            startX,
-            laneY,
-            radius,
-            this.targetColor,
-            this.targetAlpha,
-        );
+        // Create target visual (amblyopic eye clinical optotype, alpha=1.0)
+        const visual = this.add.graphics({ x: startX, y: laneY });
+        if (
+            ttype.key === 'fast' ||
+            (ttype.key === 'medium' && this.level >= 3)
+        ) {
+            const gapAngleRad = (Math.floor(Math.random() * 4) * Math.PI) / 2;
+            drawLandoltC(
+                visual,
+                0,
+                0,
+                radius,
+                this.targetColor,
+                this.targetAlpha,
+                gapAngleRad,
+            );
+        } else {
+            const rings = ttype.key === 'slow' ? 3 : 2;
+            drawConcentricTarget(
+                visual,
+                0,
+                0,
+                radius,
+                this.targetColor,
+                this.targetAlpha,
+                rings,
+            );
+        }
 
-        // Points label inside (strictly amblyopic channel — closes gray text leak)
+        // Points badge placed outside target (strictly amblyopic channel, never same-color-on-fill)
         const targetHex =
             this.targetColor === COLORS.RED ? COLORS.RED_HEX : COLORS.CYAN_HEX;
+        const labelOffsetY = radius + 9;
         const label = this.add
-            .text(startX, laneY, `${ttype.points}`, {
-                fontSize: `${Math.max(10, radius)}px`,
+            .text(startX, laneY - labelOffsetY, `+${ttype.points}`, {
+                fontSize: '11px',
                 color: targetHex,
                 fontFamily: 'Arial, sans-serif',
                 fontStyle: 'bold',
             })
-            .setOrigin(0.5)
-            .setAlpha(0.85);
+            .setOrigin(0.5);
 
         const entry = {
             visual,
             label,
+            labelOffsetY,
             x: startX,
             y: laneY,
             radius,
@@ -436,17 +461,19 @@ export default class ShootingGalleryGameScene extends DichopticScene {
     // target that is a valid shot until it's hit or leaves the field.
     attachMarker(entry) {
         const r = entry.radius + MARKER_EXTRA_RADIUS;
-        const marker = this.add.circle(
-            entry.x,
-            entry.y,
+        const marker = this.add.graphics({ x: entry.x, y: entry.y });
+        drawMarkerRing(
+            marker,
+            0,
+            0,
             r,
             this.crosshairColor,
-            0,
+            this.crosshairAlpha,
+            'active',
         );
-        marker.setStrokeStyle(3, this.crosshairColor, 1);
-        marker.setAlpha(this.crosshairAlpha);
         marker.setDepth(50);
         entry.marker = marker;
+        entry.markerRadius = r;
         entry.hasMarker = true;
         this.markedTarget = entry;
         this.ensureDecoyMarkers();
@@ -477,11 +504,17 @@ export default class ShootingGalleryGameScene extends DichopticScene {
                 (this.speedMul || 1) *
                 (1 + (this.level - 1) * 0.1) *
                 (goingRight ? 1 : -1);
-            const ring = this.add
-                .circle(x, y, r, this.crosshairColor, 0)
-                .setStrokeStyle(3, this.crosshairColor, 1)
-                .setAlpha(this.crosshairAlpha)
-                .setDepth(50);
+            const ring = this.add.graphics({ x, y });
+            drawMarkerRing(
+                ring,
+                0,
+                0,
+                r,
+                this.crosshairColor,
+                this.crosshairAlpha,
+                'decoy',
+            );
+            ring.setDepth(50);
             this.decoyMarkers.push({ ring, x, y, speed, r });
         }
     }
@@ -516,11 +549,20 @@ export default class ShootingGalleryGameScene extends DichopticScene {
         this.totalShots++;
         SynthSounds.launch();
 
-        // Muzzle flash VFX at click position
-        GameVFX.circleFlash(this, px, py, 8, COLORS.WHITE, 100);
+        // Channel-pure muzzle flash VFX at click position
+        GameVFX.channelFlash(
+            this,
+            px,
+            py,
+            10,
+            this.crosshairColor,
+            this.crosshairAlpha,
+            120,
+        );
 
         // Check hits (iterate backward for safe removal)
         let hitAny = false;
+        let hitUnmarkedTarget = null;
         for (let i = this.targets.length - 1; i >= 0; i--) {
             const tgt = this.targets[i];
             const dx = px - tgt.x;
@@ -534,11 +576,64 @@ export default class ShootingGalleryGameScene extends DichopticScene {
                 hitAny = true;
                 break; // Only hit one target per shot
             }
+            if (!tgt.hasMarker && dist <= hitRadius && !hitUnmarkedTarget) {
+                hitUnmarkedTarget = tgt;
+            }
         }
 
         if (!hitAny) {
             SynthSounds.miss();
             this.recordDichopticTrial(false);
+
+            const hitDecoy = (this.decoyMarkers || []).find((d) => {
+                const dx = px - d.x;
+                const dy = py - d.y;
+                return Math.sqrt(dx * dx + dy * dy) <= d.r + 6;
+            });
+
+            if (hitDecoy) {
+                GameVFX.screenShake(this, 3, 90);
+                GameVFX.channelFlash(
+                    this,
+                    hitDecoy.x,
+                    hitDecoy.y,
+                    hitDecoy.r,
+                    this.crosshairColor,
+                    this.crosshairAlpha,
+                    150,
+                );
+                if (hitDecoy.ring) {
+                    hitDecoy.ring.setScale(1);
+                    this.tweens.add({
+                        targets: hitDecoy.ring,
+                        scaleX: 1.25,
+                        scaleY: 1.25,
+                        duration: 90,
+                        yoyo: true,
+                    });
+                }
+            } else if (hitUnmarkedTarget) {
+                GameVFX.screenShake(this, 3, 90);
+                GameVFX.channelFlash(
+                    this,
+                    hitUnmarkedTarget.x,
+                    hitUnmarkedTarget.y,
+                    hitUnmarkedTarget.radius + 8,
+                    this.targetColor,
+                    this.targetAlpha,
+                    150,
+                );
+                if (this.markedTarget?.marker) {
+                    this.markedTarget.marker.setScale(1);
+                    this.tweens.add({
+                        targets: this.markedTarget.marker,
+                        scaleX: 1.25,
+                        scaleY: 1.25,
+                        duration: 90,
+                        yoyo: true,
+                    });
+                }
+            }
         }
 
         // Out of ammo with no advance -> check if round ends
@@ -563,7 +658,14 @@ export default class ShootingGalleryGameScene extends DichopticScene {
 
         // Effects
         SynthSounds.hit();
-        GameVFX.particleBurst(this, x, y, this.targetColor, 10);
+        GameVFX.particleBurst(
+            this,
+            x,
+            y,
+            this.targetColor,
+            10,
+            this.targetAlpha,
+        );
         GameVFX.scorePopup(this, x, y, `+${points}`);
         GameVFX.screenShake(this, 2, 80);
 
@@ -583,6 +685,7 @@ export default class ShootingGalleryGameScene extends DichopticScene {
 
     // --- Update loop ---
     update(_time, delta) {
+        if (this.gameEnded) return;
         if (
             this.escKey &&
             Phaser.Input.Keyboard.JustDown(this.escKey) &&
@@ -612,11 +715,8 @@ export default class ShootingGalleryGameScene extends DichopticScene {
             const tgt = this.targets[i];
             tgt.x += tgt.speed * dtSec;
             tgt.visual.setPosition(tgt.x, tgt.y);
-            tgt.label.setPosition(tgt.x, tgt.y);
+            tgt.label.setPosition(tgt.x, tgt.y - (tgt.labelOffsetY ?? 0));
             if (tgt.marker) tgt.marker.setPosition(tgt.x, tgt.y);
-
-            // Update alpha in case contrast changed
-            tgt.visual.setAlpha(this.targetAlpha);
 
             // Remove if off-screen
             const offRight =
@@ -653,12 +753,14 @@ export default class ShootingGalleryGameScene extends DichopticScene {
     }
 
     // --- Toggle pause ---
-    togglePause() {
+    togglePause(openMenu = true) {
         this.isPaused = !this.isPaused;
         if (this.isPaused) {
             this.safetyTimer.pause();
             this.input.setDefaultCursor('default');
-            this.showPauseMenu();
+            if (openMenu) {
+                this.showPauseMenu();
+            }
         } else {
             this.resumeGraceUntil = this.time.now + 80;
             this.safetyTimer.resume();
@@ -718,7 +820,10 @@ export default class ShootingGalleryGameScene extends DichopticScene {
             })
             .setOrigin(0.5)
             .setDepth(1002);
-        quitBtn.on('pointerup', () => this.endGame(false));
+        quitBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.endGame(false);
+        });
 
         this.pauseOverlay = [
             bg,
@@ -734,6 +839,7 @@ export default class ShootingGalleryGameScene extends DichopticScene {
     nextLevel() {
         this.level++;
         this.isPaused = true;
+        this.safetyTimer?.pause();
 
         const cx = this.field.x + this.field.w / 2;
         const cy = this.field.y + this.field.h / 2;
@@ -765,7 +871,9 @@ export default class ShootingGalleryGameScene extends DichopticScene {
             hold: 1500,
             onComplete: () => {
                 levelText.destroy();
+                if (!this.scene.isActive() || this.gameEnded) return;
                 this.isPaused = false;
+                this.safetyTimer?.resume();
                 this.resetForNextLevel();
             },
         });
@@ -790,6 +898,7 @@ export default class ShootingGalleryGameScene extends DichopticScene {
 
         this.safetyTimer.stop();
 
+        const stats = this.getDichopticStats();
         const result = {
             game: 'shootinggallery',
             timestamp: new Date().toISOString(),
@@ -806,10 +915,10 @@ export default class ShootingGalleryGameScene extends DichopticScene {
             eye_config: this.settings.eyeConfig,
             level: this.level,
             completed: won,
-            fellow_contrast_start: this.getDichopticStats().fellowContrastStart,
-            fellow_contrast_end: this.getDichopticStats().fellowContrastEnd,
-            window_accuracy: this.getDichopticStats().accuracy,
-            total_trials: this.getDichopticStats().totalTrials,
+            fellow_contrast_start: stats.fellowContrastStart,
+            fellow_contrast_end: stats.fellowContrastEnd,
+            window_accuracy: stats.accuracy,
+            total_trials: stats.totalTrials,
         };
 
         EventBus.emit('game-complete', { result, settings: this.settings });

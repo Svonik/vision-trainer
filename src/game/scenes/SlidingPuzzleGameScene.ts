@@ -168,7 +168,7 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
                 !this.countdownActive &&
                 !this.gameEnded
             ) {
-                this.togglePause();
+                this.togglePause(data);
             }
         };
 
@@ -210,15 +210,6 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
         GameVisuals.drawBgGrid(this, fx, fy, fw, fh);
         GameVisuals.styledBorder(this, fx, fy, fw, fh);
 
-        // Moves text
-        this.movesText = GameVisuals.scoreText(
-            this,
-            fx + 10,
-            fy + 28,
-            'Ходы: 0',
-            0,
-        );
-
         // HUD
         this.hud = GameVisuals.createHUD(this, this.field);
 
@@ -230,7 +221,11 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
                 fontFamily: 'Arial, sans-serif',
             })
             .setInteractive({ useHandCursor: true });
-        pauseBtn.on('pointerup', () => this.togglePause());
+        pauseBtn.on('pointerup', (pointer, _lx, _ly, event) => {
+            pointer?.event?.stopPropagation?.();
+            event?.stopPropagation?.();
+            this.togglePause();
+        });
 
         // Calculate tile size to fit within field
         this.tileSize = this.calculateTileSize();
@@ -348,7 +343,7 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
     drawTileBackground(bg, tileColor, tileAlpha, isHovered = false) {
         const halfSize = this.tileSize / 2;
         bg.clear();
-        bg.fillStyle(tileColor, tileAlpha * (isHovered ? 0.35 : 0.25));
+        bg.fillStyle(tileColor, tileAlpha * (isHovered ? 0.7 : 0.55));
         bg.fillRoundedRect(
             -halfSize,
             -halfSize,
@@ -356,11 +351,7 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
             this.tileSize,
             6,
         );
-        if (isHovered) {
-            bg.lineStyle(2, COLORS.WHITE, 0.5);
-        } else {
-            bg.lineStyle(2, tileColor, tileAlpha * 0.6);
-        }
+        bg.lineStyle(isHovered ? 3 : 2, tileColor, tileAlpha * 1.0);
         bg.strokeRoundedRect(
             -halfSize,
             -halfSize,
@@ -383,9 +374,8 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
         tileObject.label.setAlpha(tileAlpha);
     }
 
-    createTileContainer(x, y, value, index) {
+    createTileContainer(x, y, value, _index) {
         const container = this.add.container(x, y);
-        const halfSize = this.tileSize / 2;
 
         // Determine color: odd values = platformColor, even values = ballColor
         const isOdd = value % 2 === 1;
@@ -398,7 +388,12 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
         container.add(bg);
 
         // Number text
-        const fontSize = this.gridSize === 3 ? '28px' : '22px';
+        const fontSize =
+            this.gridSize === 3
+                ? '28px'
+                : this.gridSize === 4
+                  ? '22px'
+                  : '18px';
         const hexColor = isOdd
             ? this.platformColor === COLORS.RED
                 ? COLORS.RED_HEX
@@ -417,24 +412,11 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
             .setAlpha(tileAlpha);
         container.add(text);
 
-        // Correct position indicator (subtle dot at bottom-right when in place)
-        const dot = this.add.circle(
-            halfSize - 8,
-            halfSize - 8,
-            3,
-            COLORS.WHITE,
-            0.3,
-        );
-        const correctVal = correctValueAt(index, this.gridSize);
-        dot.setVisible?.(value === correctVal);
-        container.add(dot);
-
         const tileObject = {
             container,
             value,
             background: bg,
             label: text,
-            solvedDot: dot,
             tileColor,
             isFellowEyeTile: isOdd,
             isHovered: false,
@@ -529,14 +511,10 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
 
                 // Update move count
                 this.moves++;
-                this.movesText.setText(`Ходы: ${this.moves}`);
 
-                // Update solved-position dot on moved tile
+                // Check solved-position status on moved tile
                 const isCorrect =
                     tileValue === correctValueAt(emptyIndex, this.gridSize);
-                if (tileObj.solvedDot?.setVisible) {
-                    tileObj.solvedDot.setVisible(isCorrect);
-                }
 
                 // Trial accuracy: moving a tile closer to its solved slot counts as a hit
                 const distBefore = tileGoalManhattan(
@@ -560,7 +538,7 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
                         '+1',
                     );
                 } else {
-                    SynthSounds.miss();
+                    SynthSounds.tick();
                 }
 
                 this.isAnimating = false;
@@ -599,6 +577,7 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
 
     nextLevel() {
         this.level++;
+        this.safetyTimer?.pause();
 
         const cx = this.field.x + this.field.w / 2;
         const cy = this.field.y + this.field.h / 2;
@@ -628,6 +607,9 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
             hold: 1500,
             onComplete: () => {
                 levelText.destroy();
+                if (!this.isPaused && !this.gameEnded) {
+                    this.safetyTimer?.resume();
+                }
                 this.resetForNextLevel();
             },
         });
@@ -704,11 +686,13 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
         }
     }
 
-    togglePause() {
+    togglePause(payload) {
         this.isPaused = !this.isPaused;
         if (this.isPaused) {
             this.safetyTimer.pause();
-            this.showPauseMenu();
+            if (this.shouldOpenPhaserPauseMenu(payload)) {
+                this.showPauseMenu();
+            }
         } else {
             this.safetyTimer.resume();
             if (this.pauseOverlay) {
@@ -725,7 +709,8 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
         const bg = this.add
             .rectangle(cx, cy, 300, 200, COLORS.BLACK, 0.85)
             .setStrokeStyle(2, COLORS.GRAY)
-            .setDepth(1000);
+            .setDepth(1000)
+            .setInteractive();
         const title = this.add
             .text(cx, cy - 50, t('game.pause'), {
                 fontSize: '24px',
@@ -748,7 +733,11 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
             })
             .setOrigin(0.5)
             .setDepth(1002);
-        resumeBtn.on('pointerup', () => this.togglePause());
+        resumeBtn.on('pointerup', (pointer, _lx, _ly, event) => {
+            pointer?.event?.stopPropagation?.();
+            event?.stopPropagation?.();
+            this.togglePause();
+        });
 
         const quitBtn = this.add
             .rectangle(cx, cy + 60, 200, 40, COLORS.GRAY, 0.2)
@@ -763,7 +752,11 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
             })
             .setOrigin(0.5)
             .setDepth(1002);
-        quitBtn.on('pointerup', () => this.endGame(false));
+        quitBtn.on('pointerup', (pointer, _lx, _ly, event) => {
+            pointer?.event?.stopPropagation?.();
+            event?.stopPropagation?.();
+            this.endGame(false);
+        });
 
         this.pauseOverlay = [
             bg,
@@ -786,6 +779,7 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
             return count + (val === correctValueAt(idx, this.gridSize) ? 1 : 0);
         }, 0);
 
+        const stats = this.getDichopticStats();
         const result = {
             game: 'slidingpuzzle',
             timestamp: new Date().toISOString(),
@@ -803,10 +797,10 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
             eye_config: this.settings.eyeConfig,
             level: this.level,
             completed: won,
-            fellow_contrast_start: this.getDichopticStats().fellowContrastStart,
-            fellow_contrast_end: this.getDichopticStats().fellowContrastEnd,
-            window_accuracy: this.getDichopticStats().accuracy,
-            total_trials: this.getDichopticStats().totalTrials,
+            fellow_contrast_start: stats.fellowContrastStart,
+            fellow_contrast_end: stats.fellowContrastEnd,
+            window_accuracy: stats.accuracy,
+            total_trials: stats.totalTrials,
         };
 
         EventBus.emit('game-complete', { result, settings: this.settings });

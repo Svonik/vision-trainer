@@ -24,6 +24,7 @@ vi.mock('../../../src/game/audio/SynthSounds', () => ({
         resume: vi.fn(),
         score: vi.fn(),
         miss: vi.fn(),
+        tick: vi.fn(),
         victory: vi.fn(),
     },
 }));
@@ -199,8 +200,8 @@ describe('SlidingPuzzle fellow-alpha sync', () => {
         if (!oddTile) throw new Error('Expected an odd SlidingPuzzle tile');
         const background = oddTile.background;
         const label = oddTile.label;
-        expect(background.fillCalls.at(-1)?.alpha).toBeCloseTo(0.075);
-        expect(background.lineCalls.at(-1)?.alpha).toBeCloseTo(0.18);
+        expect(background.fillCalls.at(-1)?.alpha).toBeCloseTo(0.165);
+        expect(background.lineCalls.at(-1)?.alpha).toBeCloseTo(0.3);
         expect(label.alpha).toBeCloseTo(0.3);
 
         for (let i = 0; i < 20; i++) {
@@ -208,8 +209,8 @@ describe('SlidingPuzzle fellow-alpha sync', () => {
         }
 
         expect(scene.alphaA).toBeCloseTo(0.35);
-        expect(background.fillCalls.at(-1)?.alpha).toBeCloseTo(0.0875);
-        expect(background.lineCalls.at(-1)?.alpha).toBeCloseTo(0.21);
+        expect(background.fillCalls.at(-1)?.alpha).toBeCloseTo(0.1925);
+        expect(background.lineCalls.at(-1)?.alpha).toBeCloseTo(0.35);
         expect(label.alpha).toBeCloseTo(0.35);
 
         // Amblyopic-eye (even) tiles stay at 100% alpha through contrast steps.
@@ -217,6 +218,6 @@ describe('SlidingPuzzle fellow-alpha sync', () => {
         expect(evenTile).toBeDefined();
         if (!evenTile) throw new Error('Expected an even SlidingPuzzle tile');
         expect(evenTile.label.alpha).toBeCloseTo(1.0);
-        expect(evenTile.background.fillCalls.at(-1)?.alpha).toBeCloseTo(0.25);
+        expect(evenTile.background.fillCalls.at(-1)?.alpha).toBeCloseTo(0.55);
     });
 });

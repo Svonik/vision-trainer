@@ -140,4 +140,13 @@ describe('scene wiring resolvers', () => {
             }
         }
     });
+
+    it('throws when querying an unknown role name instead of silently falling back', () => {
+        expect(() => roleColor(PACMAN_CHANNELS, 'nonexistent', paint)).toThrow(
+            /Unknown channel role/,
+        );
+        expect(() => roleAlpha(PACMAN_CHANNELS, 'nonexistent', paint)).toThrow(
+            /Unknown channel role/,
+        );
+    });
 });

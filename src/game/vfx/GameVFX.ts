@@ -9,13 +9,14 @@ export const GameVFX = {
         y: number,
         color: number,
         count: number = 8,
+        alpha: number = 0.8,
     ) => {
         for (let i = 0; i < count; i++) {
             const angle = (Math.PI * 2 * i) / count + Math.random() * 0.5;
             const speed = 80 + Math.random() * 120;
             const size = 2 + Math.random() * 3;
 
-            const particle = scene.add.circle(x, y, size, color, 0.8);
+            const particle = scene.add.circle(x, y, size, color, alpha);
 
             scene.tweens.add({
                 targets: particle,
@@ -83,6 +84,33 @@ export const GameVFX = {
             scaleY: 2,
             duration,
             onComplete: () => flash.destroy(),
+        });
+    },
+
+    /**
+     * Channel-pure expanding ring flash — avoids binocular white bursts during
+     * active dichoptic gameplay while keeping crisp hit/catch feedback.
+     */
+    channelFlash: (
+        scene: Phaser.Scene,
+        x: number,
+        y: number,
+        radius: number = 18,
+        color: number = 0x808080,
+        alpha: number = 0.65,
+        duration: number = 140,
+    ) => {
+        const ring = scene.add.graphics({ x, y });
+        ring.lineStyle(3, color, alpha);
+        ring.strokeCircle(0, 0, radius);
+        scene.tweens.add({
+            targets: ring,
+            alpha: 0,
+            scaleX: 1.85,
+            scaleY: 1.85,
+            duration,
+            ease: 'Power2',
+            onComplete: () => ring.destroy(),
         });
     },
 

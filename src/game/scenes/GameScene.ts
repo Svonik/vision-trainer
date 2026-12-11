@@ -19,9 +19,29 @@ import { getProtocol } from '../../modules/therapyProtocol';
 import { SynthSounds } from '../audio/SynthSounds';
 import { EventBus } from '../EventBus';
 import { pointerDragToVelocity, stepControl } from '../relativeControl';
+import {
+    drawBasketCatcher,
+    drawSpikyHazard,
+    drawStarGem,
+} from '../vfx/DichopticShapes';
 import { GameVFX } from '../vfx/GameVFX';
 import { GameVisuals } from '../vfx/GameVisuals';
 import DichopticScene, { resolveEyeChannelColors } from './DichopticScene';
+
+/**
+ * Spatial target scale factor across levels: tightens from 1.0 at Level 1
+ * down to a 0.72 floor so acuity demand grows alongside fall speed.
+ */
+export function computeTargetScaleForLevel(level: number): number {
+    return Math.max(0.72, 1 - (level - 1) * 0.05);
+}
+
+/**
+ * Hazards unlock from Level 3 onward at a 25% spawn probability.
+ */
+export function shouldSpawnHazard(level: number, roll: number): boolean {
+    return level >= 3 && roll < 0.25;
+}
 
 export default class GameScene extends DichopticScene {
     constructor() {
@@ -55,7 +75,7 @@ export default class GameScene extends DichopticScene {
             if (!this.safetyTimer || this.countdownActive || this.gameEnded) {
                 return;
             }
-            if (payload?.source === 'react') {
+            if (!this.shouldOpenPhaserPauseMenu(payload)) {
                 // React manages pause UI — don't show Phaser overlay
                 this.isPaused = !this.isPaused;
                 if (this.isPaused) {
@@ -114,7 +134,7 @@ export default class GameScene extends DichopticScene {
 
         // Frame (both eyes)
         GameVisuals.drawBgGrid(this, fx, fy, fw, fh);
-        GameVisuals.styledBorder(this, fx, fy, fw, fh);
+        this.drawBinocularFusionFrame(this.field);
 
         // Fixation cross (both eyes)
         const crossSize = Math.max(
@@ -125,27 +145,17 @@ export default class GameScene extends DichopticScene {
         const ccy = fy + fh / 2;
         GameVisuals.styledCross(this, ccx, ccy, crossSize);
 
-        // Platform
+        // Platform — single-pass Graphics catcher pod inside a Container so
+        // fellow-eye clinical alpha applies once with zero double-compositing.
         const pw = fw * GAME.PLATFORM_WIDTH_RATIO;
         const ph = fh * GAME.PLATFORM_HEIGHT_RATIO;
         const py = fy + fh - ph / 2 - 10;
 
-        // Bake the glow/body/highlight layers at full opacity (alpha=1) and
-        // drive the clinical contrast exclusively through the container's own
-        // alpha below — this is the ONLY alpha multiplier applied, so later
-        // updateFellowEyeAlpha() calls set an absolute value instead of
-        // compounding on top of a baked-in fraction.
-        const platformContainer = GameVisuals.glowRect(
-            this,
-            ccx,
-            py,
-            pw,
-            ph,
-            this.platformColor,
-            1,
-        );
-        platformContainer.setAlpha(this.platformAlpha);
-        this.setFellowEyeTargets(platformContainer);
+        const paddleGraphics = this.add.graphics();
+        drawBasketCatcher(paddleGraphics, 0, 0, pw, ph, this.platformColor, 1);
+        this.paddle = this.add.container(ccx, py, [paddleGraphics]);
+        this.paddle.setAlpha(this.platformAlpha);
+        this.setFellowEyeTargets(this.paddle);
         // Create a plain rectangle for physics (invisible, same bounds)
         this.platform = this.add.rectangle(
             ccx,
@@ -158,15 +168,13 @@ export default class GameScene extends DichopticScene {
         this.physics.add.existing(this.platform, false);
         this.platform.body.setImmovable(true);
         // Keep the visual container synced in update
-        this.platformVisual = platformContainer;
+        this.platformVisual = this.paddle;
 
         // Score
         this.caught = 0;
         this.totalSpawned = 0;
         this.totalCaught = 0;
         this.totalTargetsSpawned = 0;
-        this.consecutiveHits = 0;
-        this.consecutiveMisses = 0;
 
         // HUD
         this.hud = GameVisuals.createHUD(this, this.field);
@@ -179,7 +187,10 @@ export default class GameScene extends DichopticScene {
                 fontFamily: 'Arial, sans-serif',
             })
             .setInteractive({ useHandCursor: true });
-        pauseBtn.on('pointerup', () => this.togglePause());
+        pauseBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.togglePause();
+        });
 
         // Targets group
         this.targets = this.physics.add.group();
@@ -294,12 +305,12 @@ export default class GameScene extends DichopticScene {
     }
 
     update(_time, delta) {
+        if (this.gameEnded) return;
         // ESC to toggle pause
         if (
             this.escKey &&
             Phaser.Input.Keyboard.JustDown(this.escKey) &&
-            !this.countdownActive &&
-            !this.gameEnded
+            !this.countdownActive
         ) {
             this.togglePause();
             return;
@@ -374,7 +385,11 @@ export default class GameScene extends DichopticScene {
         if (this.isPaused || this.gameEnded) return;
         if (this.targets.countActive() >= GAME.MAX_OBJECTS) return;
 
-        const objDiameter = this.field.w * GAME.OBJECT_DIAMETER_RATIO;
+        const levelScale = computeTargetScaleForLevel(this.level);
+        const objDiameter =
+            this.field.w * GAME.OBJECT_DIAMETER_RATIO * levelScale;
+        const radius = objDiameter / 2;
+        const isHazard = shouldSpawnHazard(this.level, Math.random());
         const minX = this.field.x + this.field.w * GAME.SPAWN_X_MIN_RATIO;
         const maxX = this.field.x + this.field.w * GAME.SPAWN_X_MAX_RATIO;
         const minSpacing = this.field.w * GAME.MIN_OBJECT_SPACING_RATIO;
@@ -392,24 +407,33 @@ export default class GameScene extends DichopticScene {
         );
 
         // Create a plain circle for physics collision detection
-        const target = this.add.circle(
-            x,
-            this.field.y - objDiameter,
-            objDiameter / 2,
-            this.targetColor,
-            0,
-        );
+        const spawnY = this.field.y - objDiameter;
+        const target = this.add.circle(x, spawnY, radius, this.targetColor, 0);
         this.physics.add.existing(target);
-        target.body.setCircle(objDiameter / 2);
-        // Visual glow circle rendered on top
-        const targetVisual = GameVisuals.glowCircle(
-            this,
-            x,
-            this.field.y - objDiameter,
-            objDiameter / 2,
-            this.targetColor,
-            this.targetAlpha,
-        );
+        target.body.setCircle(radius);
+        target._isHazard = isHazard;
+
+        // Channel-pure vector star gem or spiky hazard rendered at 100% amblyopic contrast
+        const targetVisual = this.add.graphics({ x, y: spawnY });
+        if (isHazard) {
+            drawSpikyHazard(
+                targetVisual,
+                0,
+                0,
+                radius,
+                this.targetColor,
+                this.targetAlpha,
+            );
+        } else {
+            drawStarGem(
+                targetVisual,
+                0,
+                0,
+                radius,
+                this.targetColor,
+                this.targetAlpha,
+            );
+        }
         target._visual = targetVisual;
         GameVisuals.pulse(
             this,
@@ -421,8 +445,10 @@ export default class GameScene extends DichopticScene {
         this.targets.add(target);
         // Set velocity AFTER adding to group (group.add resets velocity)
         target.body.setVelocityY(this.fallSpeed);
-        this.totalSpawned++;
-        this.totalTargetsSpawned++;
+        if (!isHazard) {
+            this.totalSpawned++;
+            this.totalTargetsSpawned++;
+        }
     }
 
     onCatch(platform, target) {
@@ -439,35 +465,69 @@ export default class GameScene extends DichopticScene {
         if (targetCenterX < platLeft || targetCenterX > platRight) return;
         if (targetBottom < platTop) return;
 
+        const isHazard = Boolean(target._isHazard);
+        const catchX = target.x;
+        const catchY = target.y;
+
         if (target._visual) {
             target._visual.destroy();
             target._visual = null;
         }
         target.destroy();
+
+        if (isHazard) {
+            SynthSounds.miss();
+            GameVFX.screenShake(this, 4, 120);
+            GameVFX.channelFlash(
+                this,
+                catchX,
+                catchY,
+                18,
+                this.targetColor,
+                0.8,
+                150,
+            );
+            this.recordDichopticTrial(false);
+            return;
+        }
+
         this.caught++;
         this.totalCaught++;
-        this.consecutiveHits++;
         if (this.hud)
             this.hud.scoreText.setText(
                 `★ ${this.caught}/${GAME.TARGET_CATCHES}`,
             );
 
-        // White flash (both eyes)
-        const flash = this.add
-            .circle(target.x, target.y, 20, COLORS.WHITE)
-            .setAlpha(0.8);
-        this.tweens.add({
-            targets: flash,
-            alpha: 0,
-            scale: 2,
-            duration: 150,
-            onComplete: () => flash.destroy(),
-        });
+        if (this.paddle) {
+            this.paddle.scaleY = 0.85;
+            this.tweens.add({
+                targets: this.paddle,
+                scaleY: 1,
+                duration: 110,
+                ease: 'Back.easeOut',
+            });
+        }
 
+        GameVFX.channelFlash(
+            this,
+            catchX,
+            catchY,
+            18,
+            this.targetColor,
+            0.8,
+            150,
+        );
         SynthSounds.hit();
-        GameVFX.particleBurst(this, target.x, target.y, this.targetColor);
-        GameVFX.scorePopup(this, target.x, target.y);
-        this.checkDynamicDifficulty(true);
+        GameVFX.particleBurst(
+            this,
+            catchX,
+            catchY,
+            this.targetColor,
+            8,
+            this.targetAlpha,
+        );
+        GameVFX.scorePopup(this, catchX, catchY);
+        this.recordDichopticTrial(true);
 
         if (this.caught >= GAME.TARGET_CATCHES) {
             this.nextLevel();
@@ -476,18 +536,26 @@ export default class GameScene extends DichopticScene {
 
     onMiss(target) {
         if (!target.active) return;
+        const isHazard = Boolean(target._isHazard);
+        const missX = target.x;
         if (target._visual) {
             target._visual.destroy();
             target._visual = null;
         }
         target.destroy();
-        this.consecutiveMisses++;
-        SynthSounds.miss();
-        this.checkDynamicDifficulty(false);
-    }
+        if (isHazard) return;
 
-    checkDynamicDifficulty(hit) {
-        this.recordDichopticTrial(hit);
+        SynthSounds.miss();
+        GameVFX.channelFlash(
+            this,
+            missX,
+            this.field.y + this.field.h - 10,
+            14,
+            this.targetColor,
+            0.65,
+            160,
+        );
+        this.recordDichopticTrial(false);
     }
     togglePause() {
         this.isPaused = !this.isPaused;

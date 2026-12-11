@@ -8,6 +8,7 @@ import { getCalibration } from '../../modules/storage';
 import { getProtocol } from '../../modules/therapyProtocol';
 import { SynthSounds } from '../audio/SynthSounds';
 import { EventBus } from '../EventBus';
+import { drawBird, drawPipe } from '../vfx/DichopticShapes';
 import { GameVFX } from '../vfx/GameVFX';
 import { GameVisuals } from '../vfx/GameVisuals';
 import DichopticScene, { resolveEyeChannelColors } from './DichopticScene';
@@ -17,8 +18,16 @@ const GRAVITY = 400; // px/s²
 const FLAP_IMPULSE = -200; // px/s (upward)
 const PIPE_SPAWN_INTERVAL = 2500; // ms
 const GAP_RATIO = 0.4; // 40% of field height
+const MIN_GAP_RATIO = 0.25; // floor at 25% of field height
 const MAX_LIVES = 3;
 const INVULNERABLE_MS = 1500;
+
+export function computeNextGapSize(
+    currentGap: number,
+    fieldHeight: number,
+): number {
+    return Math.max(fieldHeight * MIN_GAP_RATIO, currentGap * 0.97);
+}
 
 export default class FlappyGameScene extends DichopticScene {
     constructor() {
@@ -54,7 +63,7 @@ export default class FlappyGameScene extends DichopticScene {
                 !this.gameOver &&
                 !this.gameEnded
             ) {
-                this.togglePause();
+                this.togglePause(data);
             }
         };
 
@@ -87,6 +96,9 @@ export default class FlappyGameScene extends DichopticScene {
         // Fellow eye (bird) uses clinical contrast; amblyopic eye (pipes) always 100%
         this.birdAlpha = this.fellowAlpha;
         this.pipeAlpha = 1.0; // Amblyopic eye always 100% per clinical protocol
+        this.onFellowAlphaChange((alpha) => {
+            this.birdAlpha = alpha;
+        });
 
         this.scrollSpeed = SCROLL_SPEEDS[this.settings.speed] || 150;
         this.score = 0;
@@ -106,7 +118,7 @@ export default class FlappyGameScene extends DichopticScene {
 
         // Field border (GRAY — both eyes)
         GameVisuals.drawBgGrid(this, fx, fy, fw, fh);
-        GameVisuals.styledBorder(this, fx, fy, fw, fh);
+        this.drawBinocularFusionFrame(this.field);
 
         // Fixation cross (both eyes)
         const crossSize = Math.max(
@@ -117,7 +129,7 @@ export default class FlappyGameScene extends DichopticScene {
         const ccy = fy + fh / 2;
         GameVisuals.styledCross(this, ccx, ccy, crossSize);
 
-        // Ground line (GRAY — both eyes)
+        // Ground line & scrolling horizon depth ticks (GRAY — both eyes)
         this.groundY = fy + fh - 4;
         this.groundLine = this.add.rectangle(
             fx + fw / 2,
@@ -126,30 +138,21 @@ export default class FlappyGameScene extends DichopticScene {
             2,
             COLORS.GRAY,
         );
+        this.horizonTickOffset = 0;
+        this.horizonTicksGraphics = this.add.graphics();
+        this.drawHorizonTicks();
 
-        // Bird (platformColor — one eye) — glow circle container
+        // Bird (fellowColor — Container applies fellowAlpha cleanly without double-compositing)
         const birdRadius = Math.round(fw * 0.03);
         const birdX = fx + fw * 0.25;
         const birdStartY = fy + fh / 2;
         this.bird = { x: birdX, y: birdStartY, vy: 0, radius: birdRadius };
-        // Keep plain circle for setFillStyle on game over
-        this.birdGfx = this.add.circle(
-            birdX,
-            birdStartY,
-            birdRadius,
-            this.birdColor,
-            0,
-        );
-        // Pass alpha 1 to glowCircle; setFellowEyeTargets applies fellowAlpha cleanly (avoids alpha^2)
-        this.birdVisual = GameVisuals.glowCircle(
-            this,
-            birdX,
-            birdStartY,
-            birdRadius,
-            this.birdColor,
-            1,
-        );
-        GameVisuals.pulse(this, this.birdVisual, 0.92, 1.08, 600);
+        this.wingPhase = 0;
+        this.flapBoostMs = 0;
+        this.birdVisual = this.add.container(birdX, birdStartY);
+        this.birdShapeGfx = this.add.graphics();
+        this.birdVisual.add(this.birdShapeGfx);
+        this.drawBirdVisual();
         this.setFellowEyeTargets(this.birdVisual);
 
         // HUD
@@ -163,7 +166,12 @@ export default class FlappyGameScene extends DichopticScene {
                 fontFamily: 'Arial, sans-serif',
             })
             .setInteractive({ useHandCursor: true });
-        pauseBtn.on('pointerup', () => this.togglePause());
+        pauseBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            if (!this.countdownActive && !this.gameOver && !this.gameEnded) {
+                this.togglePause();
+            }
+        });
 
         // Pipe container
         this.pipes = [];
@@ -218,7 +226,12 @@ export default class FlappyGameScene extends DichopticScene {
 
         // Tab blur → auto-pause (store reference for cleanup)
         this.blurHandler = () => {
-            if (!this.isPaused && !this.countdownActive && !this.gameEnded) {
+            if (
+                !this.isPaused &&
+                !this.countdownActive &&
+                !this.gameOver &&
+                !this.gameEnded
+            ) {
                 this.togglePause();
             }
         };
@@ -247,16 +260,56 @@ export default class FlappyGameScene extends DichopticScene {
         this.input.setDefaultCursor('default');
     }
 
-    update(_time, delta) {
+    updateFellowEyeAlpha(alpha) {
+        this.birdAlpha = alpha;
+        if (this.birdVisual) {
+            this.birdVisual.setAlpha?.(alpha);
+        }
+    }
+
+    drawBirdVisual() {
+        if (!this.birdShapeGfx || !this.bird) return;
+        this.birdShapeGfx.clear();
+        const tiltRad = Phaser.Math.Clamp(
+            (this.bird.vy || 0) / 500,
+            -0.45,
+            0.55,
+        );
+        drawBird(this.birdShapeGfx, 0, 0, this.bird.radius, this.birdColor, 1, {
+            wingPhase: this.wingPhase ?? 0,
+            tiltRad,
+        });
+    }
+
+    drawHorizonTicks() {
+        if (!this.horizonTicksGraphics || !this.field) return;
+        const g = this.horizonTicksGraphics;
+        g.clear();
+        const { x: fx, y: fy, w: fw, h: fh } = this.field;
+        const spacing = 48;
+        const offset = this.horizonTickOffset ?? 0;
+        const ceilingY = fy + 2;
+        const groundY = this.groundY ?? fy + fh - 4;
+        g.lineStyle(2, COLORS.GRAY, 0.35);
+        g.lineBetween(fx, ceilingY, fx + fw, ceilingY);
+        for (let x = fx + spacing - offset; x < fx + fw; x += spacing) {
+            g.lineBetween(x, ceilingY, x, ceilingY + 8);
+            g.lineBetween(x, groundY - 8, x, groundY);
+        }
+    }
+
+    update(time, delta) {
         if (
             this.escKey &&
             Phaser.Input.Keyboard.JustDown(this.escKey) &&
-            !this.countdownActive
+            !this.countdownActive &&
+            !this.gameOver &&
+            !this.gameEnded
         ) {
             this.togglePause();
             return;
         }
-        if (this.isPaused || this.gameOver) return;
+        if (this.isPaused || this.gameOver || this.gameEnded) return;
         if (!this.bird) return;
 
         const dt = delta / 1000;
@@ -273,7 +326,6 @@ export default class FlappyGameScene extends DichopticScene {
         this.bird = { ...this.bird, vy: this.bird.vy + GRAVITY * dt };
         const newY = this.bird.y + this.bird.vy * dt;
         this.bird = { ...this.bird, y: newY };
-        this.birdGfx.y = this.bird.y;
         if (this.birdVisual) {
             this.birdVisual.x = this.bird.x;
             this.birdVisual.y = this.bird.y;
@@ -283,7 +335,6 @@ export default class FlappyGameScene extends DichopticScene {
         const ceilY = this.field.y + this.bird.radius;
         if (this.bird.y < ceilY) {
             this.bird = { ...this.bird, y: ceilY, vy: 0 };
-            this.birdGfx.y = this.bird.y;
             if (this.birdVisual) this.birdVisual.y = this.bird.y;
         }
 
@@ -291,11 +342,18 @@ export default class FlappyGameScene extends DichopticScene {
         const groundHitY = this.groundY - this.bird.radius;
         if (this.bird.y >= groundHitY) {
             this.bird = { ...this.bird, y: groundHitY };
-            this.birdGfx.y = this.bird.y;
             if (this.birdVisual) this.birdVisual.y = this.bird.y;
             this.loseLife(time);
             return;
         }
+
+        // Animate wing beat (accelerates briefly after flap) & velocity tilt
+        const wingSpeed = (this.flapBoostMs ?? 0) > 0 ? 18 : 7;
+        if (this.flapBoostMs > 0) {
+            this.flapBoostMs = Math.max(0, this.flapBoostMs - delta);
+        }
+        this.wingPhase = (this.wingPhase ?? 0) + dt * wingSpeed;
+        this.drawBirdVisual();
 
         if (this.birdVisual) {
             this.birdVisual.visible =
@@ -310,9 +368,14 @@ export default class FlappyGameScene extends DichopticScene {
             this.pipeSpawnElapsedMs -= PIPE_SPAWN_INTERVAL;
         }
 
+        // Scroll horizon depth ticks (binocular fusion anchors)
+        const moveAmount = this.scrollSpeed * dt;
+        this.horizonTickOffset =
+            ((this.horizonTickOffset ?? 0) + moveAmount) % 48;
+        this.drawHorizonTicks();
+
         // Move pipes and check collisions
         const pipeWidth = this.field.w * 0.1;
-        const moveAmount = this.scrollSpeed * dt;
         const toRemove = [];
 
         for (let i = 0; i < this.pipes.length; i++) {
@@ -338,6 +401,17 @@ export default class FlappyGameScene extends DichopticScene {
                 const cleanPass =
                     Math.abs(this.bird.y - updatedPipe.gapCenterY) <=
                     updatedPipe.gapHeight * 0.42;
+                if (cleanPass) {
+                    GameVFX.channelFlash(
+                        this,
+                        updatedPipe.x,
+                        updatedPipe.gapCenterY,
+                        Math.max(20, this.bird.radius * 1.4),
+                        this.pipeColor,
+                        0.75,
+                        160,
+                    );
+                }
                 this.recordDichopticTrial(cleanPass);
 
                 // Level up every pipesForNextLevel pipes
@@ -345,9 +419,9 @@ export default class FlappyGameScene extends DichopticScene {
                     this.level++;
                     this.pipesForNextLevel += 5;
                     this.scrollSpeed *= 1.1;
-                    this.gapSize = Math.max(
-                        this.field.h * 0.25,
-                        this.gapSize * 0.97,
+                    this.gapSize = computeNextGapSize(
+                        this.gapSize,
+                        this.field.h,
                     );
                     if (this.hud)
                         this.hud.levelText.setText(`Ур.${this.level}`);
@@ -418,6 +492,7 @@ export default class FlappyGameScene extends DichopticScene {
     flap() {
         if (!this.bird) return;
         this.bird = { ...this.bird, vy: FLAP_IMPULSE };
+        this.flapBoostMs = 260;
         SynthSounds.launch();
     }
 
@@ -443,27 +518,31 @@ export default class FlappyGameScene extends DichopticScene {
         const botH = fy + usableFh - botY;
         const startX = fx + fw + pipeWidth / 2;
 
-        // Top pipe — glow rect container
-        const topGfx = GameVisuals.glowRect(
-            this,
-            startX,
-            fy + topH / 2,
+        // Top & bottom flanged spatial-frequency pipes (amblyopic eye at 100%)
+        const topGfx = this.add.graphics();
+        topGfx.x = startX;
+        drawPipe(
+            topGfx,
+            -pipeWidth / 2,
+            fy,
             pipeWidth,
             topH,
             this.pipeColor,
-            this.pipeAlpha,
-            2,
+            this.pipeAlpha ?? 1.0,
+            'bottom',
         );
-        // Bottom pipe — glow rect container
-        const botGfx = GameVisuals.glowRect(
-            this,
-            startX,
-            botY + botH / 2,
+
+        const botGfx = this.add.graphics();
+        botGfx.x = startX;
+        drawPipe(
+            botGfx,
+            -pipeWidth / 2,
+            botY,
             pipeWidth,
             botH,
             this.pipeColor,
-            this.pipeAlpha,
-            2,
+            this.pipeAlpha ?? 1.0,
+            'top',
         );
 
         this.pipes.push({
@@ -507,6 +586,23 @@ export default class FlappyGameScene extends DichopticScene {
     loseLife(time) {
         this.lives--;
         SynthSounds.miss();
+        GameVFX.particleBurst(
+            this,
+            this.bird.x,
+            this.bird.y,
+            this.birdColor,
+            8,
+            this.fellowAlpha,
+        );
+        GameVFX.channelFlash(
+            this,
+            this.bird.x,
+            this.bird.y,
+            Math.max(18, this.bird.radius * 1.6),
+            this.birdColor,
+            this.fellowAlpha,
+            180,
+        );
         GameVFX.screenShake(this, 4, 150);
         this.recordDichopticTrial(false);
 
@@ -517,7 +613,6 @@ export default class FlappyGameScene extends DichopticScene {
 
         const resetY = this.field.y + this.field.h / 2;
         this.bird = { ...this.bird, y: resetY, vy: 0 };
-        this.birdGfx.y = resetY;
         if (this.birdVisual) this.birdVisual.y = resetY;
         this.invulnerableUntilMs = time + INVULNERABLE_MS;
     }
@@ -525,10 +620,9 @@ export default class FlappyGameScene extends DichopticScene {
     triggerGameOver() {
         if (this.gameOver) return;
         this.gameOver = true;
-        // Flash the bird visual gray to preserve dichoptic integrity
         if (this.birdVisual) {
-            this.tweens.killTweensOf(this.birdVisual);
-            this.birdVisual.setAlpha(0.5);
+            this.tweens?.killTweensOf?.(this.birdVisual);
+            this.birdVisual.visible = true;
         }
         SynthSounds.gameOver();
         GameVFX.screenShake(this);
@@ -538,15 +632,17 @@ export default class FlappyGameScene extends DichopticScene {
         });
     }
 
-    togglePause() {
+    togglePause(payload?) {
         this.isPaused = !this.isPaused;
         if (this.isPaused) {
-            this.safetyTimer.pause();
+            this.safetyTimer?.pause();
             this.input.setDefaultCursor('default');
-            this.showPauseMenu();
+            if (this.shouldOpenPhaserPauseMenu(payload)) {
+                this.showPauseMenu();
+            }
         } else {
             this.resumeGraceUntil = this.time.now + 80;
-            this.safetyTimer.resume();
+            this.safetyTimer?.resume();
             this.input.setDefaultCursor('none');
             if (this.pauseOverlay) {
                 this.pauseOverlay.forEach((el) => el.destroy());
@@ -562,7 +658,11 @@ export default class FlappyGameScene extends DichopticScene {
         const bg = this.add
             .rectangle(cx, cy, 300, 200, COLORS.BLACK, 0.85)
             .setStrokeStyle(2, COLORS.GRAY)
-            .setDepth(1000);
+            .setDepth(1000)
+            .setInteractive();
+        bg.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+        });
         const title = this.add
             .text(cx, cy - 50, t('game.pause'), {
                 fontSize: '24px',
@@ -603,7 +703,10 @@ export default class FlappyGameScene extends DichopticScene {
             })
             .setOrigin(0.5)
             .setDepth(1002);
-        quitBtn.on('pointerup', () => this.endGame());
+        quitBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.endGame();
+        });
 
         this.pauseOverlay = [
             bg,
@@ -620,6 +723,7 @@ export default class FlappyGameScene extends DichopticScene {
         this.gameEnded = true;
 
         if (this.safetyTimer) this.safetyTimer.stop();
+        const stats = this.getDichopticStats();
 
         const result = {
             game: 'flappy',
@@ -639,10 +743,10 @@ export default class FlappyGameScene extends DichopticScene {
             eye_config: this.settings.eyeConfig,
             completed: false,
             level: this.level,
-            fellow_contrast_start: this.getDichopticStats().fellowContrastStart,
-            fellow_contrast_end: this.getDichopticStats().fellowContrastEnd,
-            window_accuracy: this.getDichopticStats().accuracy,
-            total_trials: this.getDichopticStats().totalTrials,
+            fellow_contrast_start: stats.fellowContrastStart,
+            fellow_contrast_end: stats.fellowContrastEnd,
+            window_accuracy: stats.accuracy,
+            total_trials: stats.totalTrials,
         };
 
         EventBus.emit('game-complete', { result, settings: this.settings });

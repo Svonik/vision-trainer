@@ -216,14 +216,14 @@ export default class MazeRunnerGameScene extends DichopticScene {
                 }
             }
         };
-        this.reactPauseHandler = (data) => {
+        this.reactPauseHandler = (payload) => {
             if (
-                data?.source === 'react' &&
+                payload?.source === 'react' &&
                 this.safetyTimer &&
                 !this.countdownActive &&
                 !this.gameEnded
             ) {
-                this.togglePause();
+                this.togglePause(payload);
             }
         };
 
@@ -284,7 +284,7 @@ export default class MazeRunnerGameScene extends DichopticScene {
 
         // Visual setup
         GameVisuals.drawBgGrid(this, fx, fy, fw, fh);
-        GameVisuals.styledBorder(this, fx, fy, fw, fh);
+        this.drawBinocularFusionFrame(this.field);
 
         const crossSize = Math.max(
             fw * GAME.FIXATION_CROSS_RATIO,
@@ -311,7 +311,10 @@ export default class MazeRunnerGameScene extends DichopticScene {
                 fontFamily: 'Arial, sans-serif',
             })
             .setInteractive({ useHandCursor: true });
-        pauseBtn.on('pointerup', () => this.togglePause());
+        pauseBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.togglePause();
+        });
 
         // Coin counter display
         this.coinHudText = this.add
@@ -388,7 +391,7 @@ export default class MazeRunnerGameScene extends DichopticScene {
         const ccy = fy + fh / 2;
         GameVFX.countdown(this, ccx, ccy, () => {
             this.countdownActive = false;
-            if (!this.scene.isActive()) return;
+            if (!this.scene.isActive() || this.gameEnded) return;
             this.isPaused = false;
             this.input.setDefaultCursor('none');
             this.safetyTimer.start();
@@ -403,6 +406,10 @@ export default class MazeRunnerGameScene extends DichopticScene {
         if (this.trailGraphics) this.trailGraphics.destroy();
         if (this.playerObj) this.playerObj.destroy();
         if (this.exitObj) this.exitObj.destroy();
+        if (this.exitGlow) {
+            this.exitGlow.destroy();
+            this.exitGlow = null;
+        }
         if (this.coinObjects) this.coinObjects.forEach((c) => c.obj.destroy());
 
         // Generate procedural maze
@@ -494,7 +501,7 @@ export default class MazeRunnerGameScene extends DichopticScene {
             'exit',
             this.channelPaint,
         );
-        // Exit marker (fellow eye — uses exact prescribed fellowAlpha via setFellowEyeTargets)
+        // Exit marker (fellow eye — managed solely by updateFellowEyeAlpha)
         const exitAlpha = roleAlpha(
             MAZERUNNER_CHANNELS,
             'exit',
@@ -511,17 +518,18 @@ export default class MazeRunnerGameScene extends DichopticScene {
         );
         this.exitObj.setAlpha(exitAlpha);
         this.exitObj.setDepth(5);
-        // Pulsing glow around exit
+        // Pulsing glow around exit: draw at fillAlpha = 1.0 and let setAlpha control opacity once
         this.exitGlow = this.add.circle(
             exitX,
             exitY,
             exitSize * 1.2,
             exitColor,
-            exitAlpha * 0.15,
+            1.0,
         );
+        this.exitGlow.setAlpha(exitAlpha * 0.25);
         GameVisuals.pulse(this, this.exitGlow, 0.7, 1.3, 1000);
 
-        // Player (platformColor — exact prescribed fellowAlpha via setFellowEyeTargets)
+        // Player (platformColor — managed solely by updateFellowEyeAlpha)
         const startX = this.cellToX(this.startRC.c);
         const startY = this.cellToY(this.startRC.r);
         const playerRadius = Math.min(this.cellW, this.cellH) * 0.38;
@@ -534,7 +542,6 @@ export default class MazeRunnerGameScene extends DichopticScene {
         );
         this.playerObj.setAlpha(this.platformAlpha);
         this.playerObj.setDepth(10); // above maze walls
-        this.setFellowEyeTargets(this.playerObj, this.exitObj);
 
         // Player state
         this.playerCol = this.startRC.c;
@@ -602,7 +609,8 @@ export default class MazeRunnerGameScene extends DichopticScene {
         if (
             this.escKey &&
             Phaser.Input.Keyboard.JustDown(this.escKey) &&
-            !this.countdownActive
+            !this.countdownActive &&
+            !this.gameEnded
         ) {
             this.togglePause();
             return;
@@ -705,6 +713,8 @@ export default class MazeRunnerGameScene extends DichopticScene {
                     // Explicit turn attempt into an amblyopic-eye wall — record miss once per command
                     this.playerNextDir = 'none';
                     this.totalBacktracks++;
+                    SynthSounds.miss();
+                    GameVFX.screenShake(this, 2, 60);
                     this.recordDichopticTrial(false);
                 }
             }
@@ -766,7 +776,14 @@ export default class MazeRunnerGameScene extends DichopticScene {
                 const cy = this.cellToY(coin.row);
                 SynthSounds.score();
                 GameVFX.scorePopup(this, cx, cy - 10, `+${COIN_SCORE}`);
-                GameVFX.particleBurst(this, cx, cy, this.ballColor, 6);
+                GameVFX.particleBurst(
+                    this,
+                    cx,
+                    cy,
+                    this.ballColor,
+                    6,
+                    this.ballAlpha,
+                );
 
                 // Hit trial — coin collected
                 this.recordDichopticTrial(true);
@@ -785,7 +802,14 @@ export default class MazeRunnerGameScene extends DichopticScene {
             const ex = this.cellToX(this.exitRC.c);
             const ey = this.cellToY(this.exitRC.r);
             SynthSounds.victory();
-            GameVFX.particleBurst(this, ex, ey, this.platformColor, 10);
+            GameVFX.particleBurst(
+                this,
+                ex,
+                ey,
+                this.platformColor,
+                10,
+                this.platformAlpha,
+            );
 
             // Hit trial — exit reached
             this.recordDichopticTrial(true);
@@ -798,6 +822,7 @@ export default class MazeRunnerGameScene extends DichopticScene {
 
     onLevelClear() {
         this.isLevelTransition = true;
+        this.safetyTimer?.pause();
         this.level++;
 
         // Increase maze size every 2 levels (cap at pro size)
@@ -832,13 +857,12 @@ export default class MazeRunnerGameScene extends DichopticScene {
             hold: 1500,
             onComplete: () => {
                 levelText.destroy();
+                if (!this.scene.isActive() || this.gameEnded) return;
                 this.isLevelTransition = false;
-                // Clean up exit glow from previous level
-                if (this.exitGlow) {
-                    this.exitGlow.destroy();
-                    this.exitGlow = null;
-                }
                 this.buildMaze();
+                if (!this.isPaused) {
+                    this.safetyTimer?.resume();
+                }
             },
         });
     }
@@ -850,40 +874,49 @@ export default class MazeRunnerGameScene extends DichopticScene {
         if (this.channelPaint) {
             this.channelPaint.fellowAlpha = alpha;
         }
-        // Player + exit share the fellow (adaptive) eye — tween both.
+        // Single-owner alpha tweens for player, exit, and exitGlow
         if (this.playerObj) {
+            this.tweens.killTweensOf(this.playerObj);
             this.tweens.add({
                 targets: this.playerObj,
                 alpha,
                 duration: CONTRAST_TWEEN_MS,
+                ease: 'Sine.easeInOut',
             });
         }
         if (this.exitObj) {
+            this.tweens.killTweensOf(this.exitObj);
             this.tweens.add({
                 targets: this.exitObj,
                 alpha,
                 duration: CONTRAST_TWEEN_MS,
+                ease: 'Sine.easeInOut',
             });
         }
         if (this.exitGlow) {
-            this.tweens.add({
+            this.exitGlowAlphaTween?.stop?.();
+            this.exitGlowAlphaTween = this.tweens.add({
                 targets: this.exitGlow,
-                alpha: alpha * 0.15,
+                alpha: alpha * 0.25,
                 duration: CONTRAST_TWEEN_MS,
+                ease: 'Sine.easeInOut',
             });
         }
     }
 
     // --- Pause ---
 
-    togglePause() {
+    togglePause(payload) {
         this.isPaused = !this.isPaused;
         if (this.isPaused) {
             this.safetyTimer.pause();
             this.input.setDefaultCursor('default');
+            if (!this.shouldOpenPhaserPauseMenu(payload)) return;
             this.showPauseMenu();
         } else {
-            this.safetyTimer.resume();
+            if (!this.isLevelTransition) {
+                this.safetyTimer.resume();
+            }
             this.input.setDefaultCursor('none');
             if (this.pauseOverlay) {
                 this.pauseOverlay.forEach((el) => el.destroy());
@@ -899,7 +932,8 @@ export default class MazeRunnerGameScene extends DichopticScene {
         const bg = this.add
             .rectangle(cx, cy, 300, 200, COLORS.BLACK, 0.85)
             .setStrokeStyle(2, COLORS.GRAY)
-            .setDepth(1000);
+            .setDepth(1000)
+            .setInteractive();
         const title = this.add
             .text(cx, cy - 50, t('game.pause'), {
                 fontSize: '24px',
@@ -922,7 +956,10 @@ export default class MazeRunnerGameScene extends DichopticScene {
             })
             .setOrigin(0.5)
             .setDepth(1002);
-        resumeBtn.on('pointerup', () => this.togglePause());
+        resumeBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.togglePause();
+        });
 
         const quitBtn = this.add
             .rectangle(cx, cy + 60, 200, 40, COLORS.GRAY, 0.2)
@@ -937,7 +974,10 @@ export default class MazeRunnerGameScene extends DichopticScene {
             })
             .setOrigin(0.5)
             .setDepth(1002);
-        quitBtn.on('pointerup', () => this.endGame(false));
+        quitBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.endGame(false);
+        });
 
         this.pauseOverlay = [
             bg,
@@ -957,6 +997,7 @@ export default class MazeRunnerGameScene extends DichopticScene {
 
         this.safetyTimer.stop();
 
+        const stats = this.getDichopticStats();
         const totalTrials =
             this.totalExits + this.coinsCollected + this.totalBacktracks;
         const caught = this.totalExits + this.coinsCollected;
@@ -976,10 +1017,10 @@ export default class MazeRunnerGameScene extends DichopticScene {
             eye_config: this.settings.eyeConfig,
             level: this.level,
             completed: won,
-            fellow_contrast_start: this.getDichopticStats().fellowContrastStart,
-            fellow_contrast_end: this.getDichopticStats().fellowContrastEnd,
-            window_accuracy: this.getDichopticStats().accuracy,
-            total_trials: this.getDichopticStats().totalTrials,
+            fellow_contrast_start: stats.fellowContrastStart,
+            fellow_contrast_end: stats.fellowContrastEnd,
+            window_accuracy: stats.accuracy,
+            total_trials: stats.totalTrials,
         };
 
         EventBus.emit('game-complete', { result, settings: this.settings });

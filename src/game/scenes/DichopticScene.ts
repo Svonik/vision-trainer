@@ -9,6 +9,7 @@ import {
 import { type GlassesType, getEyeColors } from '../../modules/glassesColors';
 import { CONTRAST_TWEEN_MS } from '../dichoptic/winChannels';
 import { EventBus } from '../EventBus';
+import { GameVisuals } from '../vfx/GameVisuals';
 
 /** Minimal shape every scene's `settings` carries — see modules/gameState.ts GameSettings. */
 export interface DichopticSettings {
@@ -68,6 +69,7 @@ export default abstract class DichopticScene extends Phaser.Scene {
     private fellowEyeTargets: AlphaTarget[] = [];
     private amblyopicEyeTargets: AlphaTarget[] = [];
     private fellowAlphaListeners: FellowAlphaListener[] = [];
+    private alphaTweens = new Map<AlphaTarget, Phaser.Tweens.Tween>();
     private lastTickEmitAt = 0;
     private lifecycleCleanedUp = false;
 
@@ -88,7 +90,37 @@ export default abstract class DichopticScene extends Phaser.Scene {
         this.fellowEyeTargets = [];
         this.amblyopicEyeTargets = [];
         this.fellowAlphaListeners = [];
+        this.alphaTweens.clear();
         this.lastTickEmitAt = 0;
+    }
+
+    /**
+     * Skip Phaser's legacy in-canvas pause overlay when pause was initiated by
+     * the React overlay UI (`source === 'react'`).
+     */
+    protected shouldOpenPhaserPauseMenu(payload?: {
+        source?: string;
+    }): boolean {
+        return payload?.source !== 'react';
+    }
+
+    /**
+     * Draw a standardized neutral-gray binocular fusion frame around the play
+     * field so both eyes share clear peripheral registration anchors.
+     */
+    protected drawBinocularFusionFrame(field: {
+        x: number;
+        y: number;
+        w: number;
+        h: number;
+    }): Phaser.GameObjects.Graphics {
+        return GameVisuals.styledBorder(
+            this,
+            field.x,
+            field.y,
+            field.w,
+            field.h,
+        );
     }
 
     /**
@@ -184,13 +216,16 @@ export default abstract class DichopticScene extends Phaser.Scene {
         for (const obj of this.fellowEyeTargets) {
             if (!obj || obj.active === false) continue;
             if (this.tweens) {
-                this.tweens.killTweensOf(obj);
-                this.tweens.add({
+                this.alphaTweens.get(obj)?.stop?.();
+                const tween = this.tweens.add({
                     targets: obj,
                     alpha: this.fellowAlpha,
                     duration: CONTRAST_TWEEN_MS,
                     ease: 'Sine.easeInOut',
                 });
+                if (tween) {
+                    this.alphaTweens.set(obj, tween);
+                }
             } else {
                 obj.setAlpha?.(this.fellowAlpha);
             }

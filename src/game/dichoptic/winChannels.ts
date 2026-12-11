@@ -147,6 +147,11 @@ export function roleColor(
     role: string,
     paint: ChannelPaint,
 ): number {
+    if (!(role in spec.roles)) {
+        throw new Error(
+            `Unknown channel role "${role}" for game "${spec.game}"`,
+        );
+    }
     return spec.roles[role] === FELLOW
         ? paint.fellowColor
         : paint.amblyopicColor;
@@ -158,6 +163,11 @@ export function roleAlpha(
     role: string,
     paint: ChannelPaint,
 ): number {
+    if (!(role in spec.roles)) {
+        throw new Error(
+            `Unknown channel role "${role}" for game "${spec.game}"`,
+        );
+    }
     return spec.roles[role] === FELLOW
         ? paint.fellowAlpha
         : paint.amblyopicAlpha;
