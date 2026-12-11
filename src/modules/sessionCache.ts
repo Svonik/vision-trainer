@@ -25,6 +25,7 @@ export function addCachedSession(session: SessionResult): void {
 export function updateLastSessionWellness(
     postEyeStrain: boolean,
     postHeadache: boolean,
+    postDiplopia = false,
 ): void {
     const current = getCachedSessions();
     if (current.length === 0) return;
@@ -33,13 +34,19 @@ export function updateLastSessionWellness(
         preSession: 'okay',
         postEyeStrain: false,
         postHeadache: false,
+        postDiplopia: false,
         timestamp: new Date().toISOString(),
     };
     const updated = [
         ...current.slice(0, -1),
         {
             ...last,
-            wellness: { ...baseWellness, postEyeStrain, postHeadache },
+            wellness: {
+                ...baseWellness,
+                postEyeStrain,
+                postHeadache,
+                postDiplopia,
+            },
         },
     ];
     cache = updated;

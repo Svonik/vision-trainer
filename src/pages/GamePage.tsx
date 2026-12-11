@@ -74,6 +74,7 @@ export function GamePage() {
                           preSession: level,
                           postEyeStrain: false,
                           postHeadache: false,
+                          postDiplopia: false,
                           timestamp: new Date().toISOString(),
                       },
                   }

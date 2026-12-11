@@ -12,6 +12,7 @@ interface CalibrationOverrides {
     glasses_type?: GlassesType;
     weak_eye?: 'left' | 'right';
     amblyopia_type?: AmblyopiaType;
+    strabismus_warning_acknowledged?: boolean;
 }
 
 export function useCalibration() {

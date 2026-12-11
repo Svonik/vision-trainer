@@ -89,6 +89,9 @@ export function WellnessPreCheck({
                     <span>{t('wellness.okay')}</span>
                     <span>{t('wellness.bad')}</span>
                 </div>
+                <p className="text-xs text-center text-[var(--text-secondary)] border-t border-[var(--border)] pt-3 w-full">
+                    {t('wellness.distance_hint')}
+                </p>
             </div>
         </div>
     );

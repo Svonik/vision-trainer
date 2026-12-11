@@ -3,7 +3,9 @@
 import {
     COLORS,
     GAME,
+    PLATFORM_CONTROL_SMOOTHING,
     PLATFORM_KEYBOARD_SPEED,
+    PLATFORM_POINTER_SENSITIVITY,
     SPEEDS,
 } from '../../modules/constants';
 import {
@@ -16,6 +18,7 @@ import { getCalibration } from '../../modules/storage';
 import { getProtocol } from '../../modules/therapyProtocol';
 import { SynthSounds } from '../audio/SynthSounds';
 import { EventBus } from '../EventBus';
+import { pointerDragToVelocity, stepControl } from '../relativeControl';
 import { GameVFX } from '../vfx/GameVFX';
 import { GameVisuals } from '../vfx/GameVisuals';
 import DichopticScene, { resolveEyeChannelColors } from './DichopticScene';
@@ -195,15 +198,17 @@ export default class GameScene extends DichopticScene {
         this.escKey = this.input.keyboard.addKey(
             Phaser.Input.Keyboard.KeyCodes.ESC,
         );
+        // Relative pointer control: accumulate drag DELTA (not absolute pos) so
+        // proprioception alone cannot place the low-contrast fellow-eye platform.
+        this.platformVX = 0;
+        this.pointerDragDX = 0;
+        this.lastPointerX = null;
         this.input.on('pointermove', (pointer) => {
-            if (!this.isPaused) {
-                this.platform.x = Phaser.Math.Clamp(
-                    pointer.x,
-                    this.field.x + this.platform.width / 2,
-                    this.field.x + this.field.w - this.platform.width / 2,
-                );
-                this.platform.body.reset(this.platform.x, this.platform.y);
+            if (this.isPaused) return;
+            if (this.lastPointerX !== null) {
+                this.pointerDragDX += pointer.x - this.lastPointerX;
             }
+            this.lastPointerX = pointer.x;
         });
 
         // Safety timer
@@ -302,17 +307,33 @@ export default class GameScene extends DichopticScene {
         if (this.isPaused) return;
         if (!this.platform) return;
 
-        // Keyboard
+        // Relative velocity-integrated control (keyboard hold or pointer drag delta)
+        let commandVx = 0;
         if (this.cursors.left.isDown) {
-            this.platform.x -= PLATFORM_KEYBOARD_SPEED * (delta / 1000);
+            commandVx = -PLATFORM_KEYBOARD_SPEED;
         } else if (this.cursors.right.isDown) {
-            this.platform.x += PLATFORM_KEYBOARD_SPEED * (delta / 1000);
+            commandVx = PLATFORM_KEYBOARD_SPEED;
+        } else {
+            commandVx = pointerDragToVelocity(
+                this.pointerDragDX,
+                delta,
+                PLATFORM_POINTER_SENSITIVITY,
+            );
         }
-        this.platform.x = Phaser.Math.Clamp(
-            this.platform.x,
-            this.field.x + this.platform.width / 2,
-            this.field.x + this.field.w - this.platform.width / 2,
+        this.pointerDragDX = 0;
+        const nextControl = stepControl(
+            { x: this.platform.x, vx: this.platformVX },
+            commandVx,
+            {
+                minX: this.field.x + this.platform.width / 2,
+                maxX: this.field.x + this.field.w - this.platform.width / 2,
+                smoothing: PLATFORM_CONTROL_SMOOTHING,
+                maxSpeed: PLATFORM_KEYBOARD_SPEED,
+            },
+            delta,
         );
+        this.platform.x = nextControl.x;
+        this.platformVX = nextControl.vx;
         this.platform.body.reset(this.platform.x, this.platform.y);
 
         // Sync platform visual container
@@ -477,6 +498,9 @@ export default class GameScene extends DichopticScene {
             this.input.setDefaultCursor('default');
             this.showPauseMenu();
         } else {
+            this.platformVX = 0;
+            this.pointerDragDX = 0;
+            this.lastPointerX = null;
             this.physics.resume();
             if (this.spawnTimer) this.spawnTimer.paused = false;
             this.safetyTimer.resume();

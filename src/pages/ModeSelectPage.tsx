@@ -1,4 +1,4 @@
-import { Clock, Gamepad2, Target } from 'lucide-react';
+import { Clock, Film, Gamepad2, Target } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { MathGate } from '@/components/MathGate';
@@ -16,7 +16,7 @@ import { generateSession } from '../modules/sessionEngine';
 import { getCalibration } from '../modules/storage';
 import { getActiveCourse, getCourseProgress } from '../modules/therapyCourse';
 import { getProtocol } from '../modules/therapyProtocol';
-import { shouldAlertDoctor } from '../modules/wellnessCheck';
+import { hasRecentDiplopia, shouldAlertDoctor } from '../modules/wellnessCheck';
 
 function hasTodaySession(sessions: readonly SessionResult[]): boolean {
     const today = toLocalDateString();
@@ -35,7 +35,7 @@ export function ModeSelectPage() {
     const calibration = getCalibration();
     const protocol = getProtocol(calibration.age_group);
     const sessionMinutes = Math.round(protocol.sessionDurationMs / 60_000);
-    const [showGate, setShowGate] = useState(false);
+    const [showGate, setShowGate] = useState<null | 'training' | 'video'>(null);
 
     const activeCourse = getActiveCourse();
     const trainingSessions = useMemo(
@@ -58,11 +58,19 @@ export function ModeSelectPage() {
 
     const handleTrainingClick = () => {
         if (doctorAlert) {
-            setShowGate(true);
+            setShowGate('training');
         } else {
             navigate('/training/settings', {
                 state: { sessionGames: todayGames },
             });
+        }
+    };
+
+    const handleVideoClick = () => {
+        if (doctorAlert) {
+            setShowGate('video');
+        } else {
+            navigate('/video');
         }
     };
 
@@ -76,12 +84,29 @@ export function ModeSelectPage() {
             </p>
 
             {doctorAlert && (
-                <div className="w-full max-w-md p-3 rounded-xl bg-red-500/20 border border-red-500/40 text-center mb-4">
+                <div
+                    role="alert"
+                    className="w-full max-w-md p-3 rounded-xl bg-red-500/20 border border-red-500/40 text-center mb-4"
+                >
                     <p className="text-sm font-bold text-[var(--warning)]">
-                        {t('wellness.alert_doctor')}
+                        {hasRecentDiplopia(sessions)
+                            ? t('wellness.diplopia_stop_alert')
+                            : t('wellness.alert_doctor')}
                     </p>
                 </div>
             )}
+
+            <div className="w-full max-w-md text-center mb-4 space-y-1">
+                <p className="text-xs text-[var(--text-secondary)]">
+                    {t('wellness.distance_hint')}
+                </p>
+                {(calibration.amblyopia_type === 'strabismus' ||
+                    calibration.amblyopia_type === 'mixed') && (
+                    <p className="text-xs text-[var(--warning)]">
+                        {t('wellness.strabismus_watch_hint')}
+                    </p>
+                )}
+            </div>
 
             <div className="flex flex-col gap-5 max-w-md w-full">
                 {/* Training card — primary, full-width, large */}
@@ -204,20 +229,61 @@ export function ModeSelectPage() {
                         </CardContent>
                     </Card>
                 </button>
+
+                {/* Dichoptic video player card — Luminopia/CureSight model */}
+                <button
+                    type="button"
+                    className="group hover:scale-[1.01] hover:shadow-xl hover:shadow-purple-900/20 transition-[transform,box-shadow] duration-300 ease-out cursor-pointer spring-enter text-left w-full rounded-3xl"
+                    style={{ animationDelay: '160ms' }}
+                    onClick={handleVideoClick}
+                    aria-label={t('mode.video_title')}
+                >
+                    <Card className="rounded-3xl gap-0">
+                        <CardContent className="p-5 space-y-3 relative z-10">
+                            <div className="flex items-center gap-3">
+                                <div className="w-9 h-9 rounded-xl bg-[var(--accent)]/20 flex items-center justify-center flex-shrink-0">
+                                    <Film className="w-5 h-5 text-[var(--accent)]" />
+                                </div>
+                                <div>
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                        <h2 className="font-[var(--font-display)] text-lg font-semibold text-[var(--text)]">
+                                            {t('mode.video_title')}
+                                        </h2>
+                                        <span className="text-[11px] bg-[var(--accent)]/20 text-[var(--accent)] px-2 py-0.5 rounded-full">
+                                            {t('mode.video_badge')}
+                                        </span>
+                                    </div>
+                                    <p className="text-xs text-[var(--text-secondary)]">
+                                        {t('mode.video_subtitle')}
+                                    </p>
+                                </div>
+                            </div>
+
+                            <span className="rounded-full ring-1 ring-white/[0.08] text-[var(--text-secondary)] py-2.5 px-4 text-sm min-h-[40px] inline-flex items-center justify-center w-full transition-[filter,transform] group-hover:brightness-125 group-active:scale-[0.98]">
+                                {t('mode.video_cta')}
+                            </span>
+                        </CardContent>
+                    </Card>
+                </button>
             </div>
 
             {showGate && (
                 <MathGate
                     onPass={() => {
-                        setShowGate(false);
-                        navigate('/training/settings', {
-                            state: {
-                                sessionGames: todayGames,
-                                gatePassed: true,
-                            },
-                        });
+                        const target = showGate;
+                        setShowGate(null);
+                        if (target === 'video') {
+                            navigate('/video');
+                        } else {
+                            navigate('/training/settings', {
+                                state: {
+                                    sessionGames: todayGames,
+                                    gatePassed: true,
+                                },
+                            });
+                        }
                     }}
-                    onCancel={() => setShowGate(false)}
+                    onCancel={() => setShowGate(null)}
                 />
             )}
         </div>

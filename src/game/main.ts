@@ -19,6 +19,7 @@ import RunnerGameScene from './scenes/RunnerGameScene';
 import ShootingGalleryGameScene from './scenes/ShootingGalleryGameScene';
 import SlidingPuzzleGameScene from './scenes/SlidingPuzzleGameScene';
 import SnakeGameScene from './scenes/SnakeGameScene';
+import SuperimposeGameScene from './scenes/SuperimposeGameScene';
 import TetrisGameScene from './scenes/TetrisGameScene';
 import WhackMoleGameScene from './scenes/WhackMoleGameScene';
 
@@ -67,6 +68,7 @@ const config: Phaser.Types.Core.GameConfig = {
         PacmanGameScene,
         ShootingGalleryGameScene,
         MazeRunnerGameScene,
+        SuperimposeGameScene,
     ],
 };
 

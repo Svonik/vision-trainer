@@ -1,5 +1,13 @@
 import { describe, it, expect } from 'vitest';
-import { shouldWarnBeforeSession, hasAdverseSymptoms, getConsecutiveAdverseCount, shouldAlertDoctor, type WellnessCheck } from '@/modules/wellnessCheck';
+import {
+    getConsecutiveAdverseCount,
+    hasAdverseSymptoms,
+    hasDiplopia,
+    hasRecentDiplopia,
+    shouldAlertDoctor,
+    shouldWarnBeforeSession,
+    type WellnessCheck,
+} from '@/modules/wellnessCheck';
 import type { SessionResult } from '@/modules/gameState';
 
 function makeSessionWithWellness(wellness: WellnessCheck | null): SessionResult {
@@ -52,5 +60,21 @@ describe('wellnessCheck', () => {
   it('skips sessions without wellness data', () => {
     const sessions = [makeSessionWithWellness(null), makeSessionWithWellness(null)];
     expect(getConsecutiveAdverseCount(sessions)).toBe(0);
+  });
+
+  it('triggers immediate doctor alert on single-episode diplopia and clears once resolved', () => {
+    expect(hasDiplopia({ preSession: 'good', postEyeStrain: false, postHeadache: false, postDiplopia: true, timestamp: '' })).toBe(true);
+    const withDiplopia = [
+      makeSessionWithWellness({ preSession: 'good', postEyeStrain: false, postHeadache: false, postDiplopia: true, timestamp: '' }),
+    ];
+    expect(hasRecentDiplopia(withDiplopia)).toBe(true);
+    expect(shouldAlertDoctor(withDiplopia)).toBe(true);
+
+    const clearedAfterCleanSession = [
+      ...withDiplopia,
+      makeSessionWithWellness({ preSession: 'good', postEyeStrain: false, postHeadache: false, postDiplopia: false, timestamp: '' }),
+    ];
+    expect(hasRecentDiplopia(clearedAfterCleanSession)).toBe(false);
+    expect(shouldAlertDoctor(clearedAfterCleanSession)).toBe(false);
   });
 });

@@ -20,6 +20,7 @@ export interface CalibrationData {
     age_group: '4-7' | '8-12';
     weak_eye: 'left' | 'right';
     amblyopia_type: AmblyopiaType;
+    strabismus_warning_acknowledged?: boolean;
     suppression_result?: {
         suppressionDepth: number;
         balancePoint: number;

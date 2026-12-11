@@ -336,6 +336,16 @@ export default class SnakeGameScene extends DichopticScene {
             if (this.isGameOver) break;
         }
 
+        // Timed food budget: taking too long to visually locate opposite-eye food
+        // records a miss trial so fellow contrast adapts fairly during long runs.
+        if (!this.isGameOver && this.foodBudgetMs > 0) {
+            this.foodElapsedMs = (this.foodElapsedMs || 0) + delta;
+            if (this.foodElapsedMs >= this.foodBudgetMs) {
+                this.foodElapsedMs = 0;
+                this.recordDichopticTrial(false);
+            }
+        }
+
         // Food pulse animation
         this.foodPulseScale += this.foodPulseDir * delta * 0.002;
         if (this.foodPulseScale >= 1.2) {
@@ -489,6 +499,15 @@ export default class SnakeGameScene extends DichopticScene {
         this.totalSpawned++;
         this.foodPulseScale = 1.0;
         this.foodPulseDir = 1;
+        const head = this.snake?.[0];
+        const manhattan = head
+            ? Math.abs(this.food.x - head.x) + Math.abs(this.food.y - head.y)
+            : 12;
+        this.foodElapsedMs = 0;
+        this.foodBudgetMs = Math.max(
+            7000,
+            (manhattan + 8) * (this.moveInterval || 150) * 2,
+        );
     }
 
     cellToPixel(col, row) {

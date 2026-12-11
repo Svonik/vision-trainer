@@ -317,6 +317,40 @@ const strings = {
     'progress.adverseOne': 'сессия подряд с жалобами',
     'progress.adverseFew': 'сессии подряд с жалобами',
     'progress.adverseMany': 'сессий подряд с жалобами',
+    'amblyopiaType.strabismusWarningTitle':
+        'Важно при косоглазии и смешанной амблиопии',
+    'amblyopiaType.strabismusWarningBody':
+        'Домашняя дихоптика показана только при малом и стабильном угле косоглазия под наблюдением офтальмолога. При любом двоении (диплопии) немедленно прекратите занятие.',
+    'amblyopiaType.strabismusContinue': 'Понятно, продолжить',
+    'wellness.post_diplopia': 'Двоилось в глазах?',
+    'wellness.diplopia_stop_alert':
+        'Зафиксировано двоение (диплопия) — курс приостановлен. Прекратите занятия и обратитесь к офтальмологу.',
+    'wellness.distance_hint': 'Дистанция до экрана: не ближе 40–50 см',
+    'wellness.strabismus_watch_hint':
+        'При косоглазии: при любом двоении сразу остановите занятие',
+    'gameSelect.superimpose.title': 'Птичка в клетке',
+    'gameSelect.superimpose.description':
+        'Совместите фигуру с её клеткой — упражнение в духе синоптофора для одновременного зрения обоих глаз.',
+    'superimpose.hint': 'Совместите фигуру с клеткой той же формы',
+    'mode.video_title': 'Дихоптическое видео',
+    'mode.video_subtitle':
+        'Смотрите свой мультфильм или демо-ролик в анаглифе (модель Luminopia/CureSight)',
+    'mode.video_cta': 'Открыть видеоплеер',
+    'mode.video_badge': 'Высокая приверженность',
+    'video.title': 'Дихоптическое видео',
+    'video.pick_file': 'Выбрать видео с устройства',
+    'video.demo_mode': 'Встроенный демо-ролик',
+    'video.mask_foveal': 'Центр (CureSight)',
+    'video.mask_checkerboard': 'Мозаика (Luminopia)',
+    'video.mask_stripes': 'Полосы',
+    'video.checkin_now': 'Проверить глаза',
+    'video.checkin_title': 'Проверка обоих глаз',
+    'video.checkin_prompt': 'Какие две фигуры вы видите одновременно?',
+    'video.local_privacy_note':
+        'Видео воспроизводится локально в браузере и никуда не загружается.',
+    'video.finish': 'Завершить просмотр',
+    'video.play': 'Воспроизвести',
+    'video.pause': 'Пауза',
 } as const;
 
 export type TranslationKey = keyof typeof strings;

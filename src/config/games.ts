@@ -161,6 +161,13 @@ export const GAMES: GameConfig[] = [
         difficultyKey: 'gameSelect.difficulty.beginner',
         route: '/games/mazerunner/settings',
     },
+    {
+        id: 'superimpose',
+        titleKey: 'gameSelect.superimpose.title',
+        descriptionKey: 'gameSelect.superimpose.description',
+        difficultyKey: 'gameSelect.difficulty.beginner',
+        route: '/games/superimpose/settings',
+    },
 ];
 
 // Map from URL gameId param (e.g. 'catcher') to GAMES entry id (e.g. 'binocular-catcher')
@@ -187,6 +194,7 @@ const ROUTE_ID_MAP: Record<string, string> = {
     pacman: 'pacman',
     shootinggallery: 'shootinggallery',
     mazerunner: 'mazerunner',
+    superimpose: 'superimpose',
 };
 
 /** Resolve a URL route param (e.g. 'catcher') to the internal game id (e.g. 'binocular-catcher'). */

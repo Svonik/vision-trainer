@@ -26,6 +26,8 @@ export function AmblyopiaTypeStep({
         id,
         label: t(labelKey),
     }));
+    const needsStrabismusWarning =
+        selected === 'strabismus' || selected === 'mixed';
 
     return (
         <div className="flex flex-col items-center justify-center min-h-screen p-6 space-y-6">
@@ -46,13 +48,29 @@ export function AmblyopiaTypeStep({
                 className="w-full max-w-md"
             />
 
+            {needsStrabismusWarning && (
+                <div
+                    role="alert"
+                    className="w-full max-w-md p-4 rounded-2xl bg-[var(--warning)]/10 border border-[var(--warning)]/40 space-y-1.5"
+                >
+                    <p className="text-sm font-semibold text-[var(--warning)]">
+                        {t('amblyopiaType.strabismusWarningTitle')}
+                    </p>
+                    <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+                        {t('amblyopiaType.strabismusWarningBody')}
+                    </p>
+                </div>
+            )}
+
             <AppButton
                 variant="cta"
                 size="lg"
                 onClick={() => onSelect(selected)}
                 className="w-full max-w-md"
             >
-                {t('disclaimer.continue')}
+                {needsStrabismusWarning
+                    ? t('amblyopiaType.strabismusContinue')
+                    : t('disclaimer.continue')}
             </AppButton>
         </div>
     );

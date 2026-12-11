@@ -1,6 +1,12 @@
 // @ts-nocheck
 
-import { COLORS, GAME } from '../../modules/constants';
+import {
+    COLORS,
+    GAME,
+    PLATFORM_CONTROL_SMOOTHING,
+    PLATFORM_KEYBOARD_SPEED,
+    PLATFORM_POINTER_SENSITIVITY,
+} from '../../modules/constants';
 import { createGameSettings } from '../../modules/gameState';
 import { t } from '../../modules/i18n';
 import { createSafetyTimer } from '../../modules/safetyTimer';
@@ -8,6 +14,7 @@ import { getCalibration } from '../../modules/storage';
 import { getProtocol } from '../../modules/therapyProtocol';
 import { SynthSounds } from '../audio/SynthSounds';
 import { EventBus } from '../EventBus';
+import { pointerDragToVelocity, stepControl } from '../relativeControl';
 import { GameVFX } from '../vfx/GameVFX';
 import { GameVisuals } from '../vfx/GameVisuals';
 import DichopticScene, { resolveEyeChannelColors } from './DichopticScene';
@@ -152,23 +159,40 @@ export default class CatchMonstersGameScene extends DichopticScene {
         this.escKey = this.input.keyboard?.addKey(
             Phaser.Input.Keyboard.KeyCodes.ESC,
         );
+        this.cursors = this.input.keyboard?.createCursorKeys() || {};
+        this.spaceKey = this.input.keyboard?.addKey(
+            Phaser.Input.Keyboard.KeyCodes.SPACE,
+        );
 
-        // Pointer move → crosshair follows
+        // Relative 2D pointer control for fellow-eye crosshair (requires visual tracking)
+        this.crosshairX = ccx;
+        this.crosshairY = ccy;
+        this.crosshairVX = 0;
+        this.crosshairVY = 0;
+        this.pointerDragDX = 0;
+        this.pointerDragDY = 0;
+        this.lastPointerX = null;
+        this.lastPointerY = null;
+
         this.input.on('pointermove', (pointer) => {
-            if (!this.isPaused && !this.countdownActive && !this.gameEnded) {
-                this.moveCrosshair(pointer.x, pointer.y);
+            if (this.isPaused || this.countdownActive || this.gameEnded) return;
+            if (this.lastPointerX !== null && this.lastPointerY !== null) {
+                this.pointerDragDX += pointer.x - this.lastPointerX;
+                this.pointerDragDY += pointer.y - this.lastPointerY;
             }
+            this.lastPointerX = pointer.x;
+            this.lastPointerY = pointer.y;
         });
 
-        // Click → catch monster
-        this.input.on('pointerup', (pointer) => {
+        // Click / Space → catch monster at crosshair position
+        this.input.on('pointerup', () => {
             if (
                 !this.isPaused &&
                 !this.countdownActive &&
                 !this.gameEnded &&
                 this.time.now >= this.resumeGraceUntil
             ) {
-                this.tryClick(pointer.x, pointer.y);
+                this.tryClick(this.crosshairX, this.crosshairY);
             }
         });
 
@@ -413,6 +437,62 @@ export default class CatchMonstersGameScene extends DichopticScene {
         const dt = delta / 1000;
         const { x: fx, y: fy, w: fw, h: fh } = this.field;
 
+        // Relative velocity-integrated crosshair movement
+        let cmdVx = 0;
+        let cmdVy = 0;
+        if (this.cursors.left?.isDown) cmdVx = -PLATFORM_KEYBOARD_SPEED;
+        else if (this.cursors.right?.isDown) cmdVx = PLATFORM_KEYBOARD_SPEED;
+        else {
+            cmdVx = pointerDragToVelocity(
+                this.pointerDragDX,
+                delta,
+                PLATFORM_POINTER_SENSITIVITY,
+            );
+        }
+        if (this.cursors.up?.isDown) cmdVy = -PLATFORM_KEYBOARD_SPEED;
+        else if (this.cursors.down?.isDown) cmdVy = PLATFORM_KEYBOARD_SPEED;
+        else {
+            cmdVy = pointerDragToVelocity(
+                this.pointerDragDY,
+                delta,
+                PLATFORM_POINTER_SENSITIVITY,
+            );
+        }
+        this.pointerDragDX = 0;
+        this.pointerDragDY = 0;
+
+        const nextX = stepControl(
+            { x: this.crosshairX, vx: this.crosshairVX },
+            cmdVx,
+            {
+                minX: fx + CROSSHAIR_SIZE,
+                maxX: fx + fw - CROSSHAIR_SIZE,
+                smoothing: PLATFORM_CONTROL_SMOOTHING,
+                maxSpeed: PLATFORM_KEYBOARD_SPEED,
+            },
+            delta,
+        );
+        const nextY = stepControl(
+            { x: this.crosshairY, vx: this.crosshairVY },
+            cmdVy,
+            {
+                minX: fy + CROSSHAIR_SIZE,
+                maxX: fy + fh - CROSSHAIR_SIZE,
+                smoothing: PLATFORM_CONTROL_SMOOTHING,
+                maxSpeed: PLATFORM_KEYBOARD_SPEED,
+            },
+            delta,
+        );
+        this.crosshairX = nextX.x;
+        this.crosshairVX = nextX.vx;
+        this.crosshairY = nextY.x;
+        this.crosshairVY = nextY.vx;
+        this.moveCrosshair(this.crosshairX, this.crosshairY);
+
+        if (this.spaceKey && Phaser.Input.Keyboard.JustDown(this.spaceKey)) {
+            this.tryClick(this.crosshairX, this.crosshairY);
+        }
+
         for (const m of this.monsters) {
             // Direction change countdown
             m.dirChangeTimer -= delta;
@@ -490,6 +570,10 @@ export default class CatchMonstersGameScene extends DichopticScene {
             this.showPauseMenu();
         } else {
             this.resumeGraceUntil = this.time.now + 80;
+            this.pointerDragDX = 0;
+            this.pointerDragDY = 0;
+            this.lastPointerX = null;
+            this.lastPointerY = null;
             this.safetyTimer.resume();
             this.input.setDefaultCursor('none');
             if (this.pauseOverlay) {

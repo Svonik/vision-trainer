@@ -178,6 +178,8 @@ export default class WhackMoleGameScene extends DichopticScene {
         // The one mole currently in the "active hole" (strong-eye marker) —
         // only this mole is a valid whack (dichoptic fusion requirement).
         this.markedMole = null;
+        // Empty decoy markers on unoccupied holes prevent strong-eye-only whacks.
+        this.decoyMarkers = [];
 
         // Input
         this.input.on('pointermove', (pointer) => {
@@ -315,6 +317,9 @@ export default class WhackMoleGameScene extends DichopticScene {
         if (this.markedMole?.marker) {
             this.markedMole.marker.setAlpha(alpha);
         }
+        for (const d of this.decoyMarkers || []) {
+            d.ring?.setAlpha?.(alpha);
+        }
     }
 
     spawnMole() {
@@ -331,6 +336,14 @@ export default class WhackMoleGameScene extends DichopticScene {
         if (availableIndices.length === 0) return;
 
         const holeIndex = Phaser.Math.RND.pick(availableIndices);
+        // Remove any decoy ring on the hole where a new mole emerges
+        this.decoyMarkers = (this.decoyMarkers || []).filter((d) => {
+            if (d.holeIndex === holeIndex) {
+                d.ring?.destroy?.();
+                return false;
+            }
+            return true;
+        });
         const hole = this.holes[holeIndex];
 
         // Mole visual: colored circle with glow (target eye only)
@@ -412,6 +425,46 @@ export default class WhackMoleGameScene extends DichopticScene {
         entry.marker = marker;
         entry.hasMarker = true;
         this.markedMole = entry;
+        this.refreshDecoyMarkers();
+    }
+
+    clearDecoyMarkers() {
+        for (const d of this.decoyMarkers || []) {
+            d.ring?.destroy?.();
+        }
+        this.decoyMarkers = [];
+    }
+
+    refreshDecoyMarkers() {
+        this.clearDecoyMarkers();
+        if (!this.holes?.length) return;
+        const emptyIndices = [];
+        for (let i = 0; i < this.holes.length; i++) {
+            if (!this.occupiedHoles.has(i)) {
+                emptyIndices.push(i);
+            }
+        }
+        const decoyCount = Math.min(
+            emptyIndices.length,
+            this.level >= 2 ? 2 : 1,
+        );
+        for (let i = 0; i < decoyCount; i++) {
+            const pickPos = Math.floor(Math.random() * emptyIndices.length);
+            const [holeIdx] = emptyIndices.splice(pickPos, 1);
+            const hole = this.holes[holeIdx];
+            const ring = this.add
+                .circle(
+                    hole.x,
+                    hole.y,
+                    MOLE_RADIUS + MARKER_EXTRA_RADIUS,
+                    this.crosshairColor,
+                    0,
+                )
+                .setStrokeStyle(3, this.crosshairColor, 1)
+                .setAlpha(this.crosshairAlpha)
+                .setDepth(50);
+            this.decoyMarkers.push({ holeIndex: holeIdx, ring });
+        }
     }
 
     // Guarantee exactly one active mole carries the marker whenever any
@@ -439,6 +492,18 @@ export default class WhackMoleGameScene extends DichopticScene {
                     SynthSounds.miss();
                     this.recordDichopticTrial(false);
                 }
+                return;
+            }
+        }
+        // Whacking an unoccupied fellow-eye decoy ring counts as a miss
+        for (const d of this.decoyMarkers || []) {
+            const hole = this.holes?.[d.holeIndex];
+            if (
+                hole &&
+                Math.hypot(px - hole.x, py - hole.y) <= HOLE_RADIUS + 8
+            ) {
+                SynthSounds.miss();
+                this.recordDichopticTrial(false);
                 return;
             }
         }
@@ -513,6 +578,7 @@ export default class WhackMoleGameScene extends DichopticScene {
         EventBus.removeListener('safety-finish', this.safetyFinishHandler);
         EventBus.removeListener('safety-extend', this.safetyExtendHandler);
         EventBus.removeListener('toggle-pause', this.reactPauseHandler);
+        this.clearDecoyMarkers();
         if (this.safetyTimer) this.safetyTimer.stop();
         if (this.blurHandler) this.game.events.off('blur', this.blurHandler);
         this.input.setDefaultCursor('default');
@@ -682,6 +748,7 @@ export default class WhackMoleGameScene extends DichopticScene {
     }
 
     resetForNextLevel() {
+        this.clearDecoyMarkers();
         this.hits = 0;
         if (this.hud)
             this.hud.scoreText.setText(`\u2605 ${this.hits}/${WIN_COUNT}`);

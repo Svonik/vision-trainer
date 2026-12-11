@@ -17,6 +17,8 @@ const GRAVITY = 400; // px/s²
 const FLAP_IMPULSE = -200; // px/s (upward)
 const PIPE_SPAWN_INTERVAL = 2500; // ms
 const GAP_RATIO = 0.4; // 40% of field height
+const MAX_LIVES = 3;
+const INVULNERABLE_MS = 1500;
 
 export default class FlappyGameScene extends DichopticScene {
     constructor() {
@@ -88,6 +90,8 @@ export default class FlappyGameScene extends DichopticScene {
 
         this.scrollSpeed = SCROLL_SPEEDS[this.settings.speed] || 150;
         this.score = 0;
+        this.lives = MAX_LIVES;
+        this.invulnerableUntilMs = 0;
         this.totalSpawned = 0;
         this.isPaused = false;
         this.pauseOverlay = null;
@@ -149,7 +153,7 @@ export default class FlappyGameScene extends DichopticScene {
         this.setFellowEyeTargets(this.birdVisual);
 
         // HUD
-        this.hud = GameVisuals.createHUD(this, this.field);
+        this.hud = GameVisuals.createHUD(this, this.field, MAX_LIVES);
 
         // Pause button
         const pauseBtn = this.add
@@ -289,8 +293,14 @@ export default class FlappyGameScene extends DichopticScene {
             this.bird = { ...this.bird, y: groundHitY };
             this.birdGfx.y = this.bird.y;
             if (this.birdVisual) this.birdVisual.y = this.bird.y;
-            this.triggerGameOver();
+            this.loseLife(time);
             return;
+        }
+
+        if (this.birdVisual) {
+            this.birdVisual.visible =
+                time >= this.invulnerableUntilMs ||
+                Math.floor(time / 120) % 2 === 0;
         }
 
         // Spawn pipes using delta-accumulated timer (pauses cleanly with gameplay)
@@ -325,7 +335,10 @@ export default class FlappyGameScene extends DichopticScene {
                 SynthSounds.score();
                 GameVFX.scorePopup(this, this.bird.x, this.bird.y);
 
-                this.recordDichopticTrial(true);
+                const cleanPass =
+                    Math.abs(this.bird.y - updatedPipe.gapCenterY) <=
+                    updatedPipe.gapHeight * 0.42;
+                this.recordDichopticTrial(cleanPass);
 
                 // Level up every pipesForNextLevel pipes
                 if (this.score >= this.pipesForNextLevel) {
@@ -364,9 +377,10 @@ export default class FlappyGameScene extends DichopticScene {
 
             // Collision detection (AABB vs circle)
             if (
+                time >= this.invulnerableUntilMs &&
                 this.checkBirdPipeCollision(this.bird, updatedPipe, pipeWidth)
             ) {
-                this.triggerGameOver();
+                this.loseLife(time);
                 return;
             }
 
@@ -395,6 +409,7 @@ export default class FlappyGameScene extends DichopticScene {
                     this.level,
                     elapsed,
                     `★ ${this.score}`,
+                    this.lives,
                 );
             }
         }
@@ -489,6 +504,24 @@ export default class FlappyGameScene extends DichopticScene {
         return false;
     }
 
+    loseLife(time) {
+        this.lives--;
+        SynthSounds.miss();
+        GameVFX.screenShake(this, 4, 150);
+        this.recordDichopticTrial(false);
+
+        if (this.lives <= 0) {
+            this.triggerGameOver();
+            return;
+        }
+
+        const resetY = this.field.y + this.field.h / 2;
+        this.bird = { ...this.bird, y: resetY, vy: 0 };
+        this.birdGfx.y = resetY;
+        if (this.birdVisual) this.birdVisual.y = resetY;
+        this.invulnerableUntilMs = time + INVULNERABLE_MS;
+    }
+
     triggerGameOver() {
         if (this.gameOver) return;
         this.gameOver = true;
@@ -500,7 +533,6 @@ export default class FlappyGameScene extends DichopticScene {
         SynthSounds.gameOver();
         GameVFX.screenShake(this);
 
-        this.recordDichopticTrial(false);
         this.time.delayedCall(300, () => {
             this.endGame();
         });

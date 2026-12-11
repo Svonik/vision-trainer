@@ -166,6 +166,8 @@ export default class BalloonPopGameScene extends DichopticScene {
         // The one balloon currently carrying the strong-eye marker — only
         // this balloon is a valid pop target (dichoptic fusion requirement).
         this.markedBalloon = null;
+        // Empty strong-eye decoy rings close strong-eye-only solving bypasses.
+        this.decoyMarkers = [];
 
         // Input: click/tap pops balloon
         this.input.on('pointermove', (pointer) => {
@@ -262,6 +264,9 @@ export default class BalloonPopGameScene extends DichopticScene {
         }
         if (this.markedBalloon?.marker) {
             this.markedBalloon.marker.setAlpha(alpha);
+        }
+        for (const d of this.decoyMarkers || []) {
+            d.ring?.setAlpha?.(alpha);
         }
     }
 
@@ -367,6 +372,50 @@ export default class BalloonPopGameScene extends DichopticScene {
         entry.marker = marker;
         entry.hasMarker = true;
         this.markedBalloon = entry;
+        this.refreshDecoyMarkers();
+    }
+
+    clearDecoyMarkers() {
+        for (const d of this.decoyMarkers || []) {
+            d.ring?.destroy?.();
+        }
+        this.decoyMarkers = [];
+    }
+
+    refreshDecoyMarkers() {
+        this.clearDecoyMarkers();
+        if (!this.field || this.balloons.length === 0) return;
+        const margin = MARKER_RADIUS + 14;
+        const decoyCount = this.level >= 2 ? 2 : 1;
+        for (let i = 0; i < decoyCount; i++) {
+            for (let attempt = 0; attempt < 20; attempt++) {
+                const dx = Phaser.Math.Between(
+                    Math.round(this.field.x + margin),
+                    Math.round(this.field.x + this.field.w - margin),
+                );
+                const dy = Phaser.Math.Between(
+                    Math.round(this.field.y + margin + 25),
+                    Math.round(this.field.y + this.field.h - margin - 25),
+                );
+                const overlapsBalloon = this.balloons.some(
+                    (b) =>
+                        Math.hypot(b.circle.x - dx, b.circle.y - dy) <
+                        BALLOON_RADIUS * 2.8,
+                );
+                const overlapsDecoy = this.decoyMarkers.some(
+                    (d) => Math.hypot(d.x - dx, d.y - dy) < MARKER_RADIUS * 3,
+                );
+                if (!overlapsBalloon && !overlapsDecoy) {
+                    const ring = this.add
+                        .circle(dx, dy, MARKER_RADIUS, this.crosshairColor, 0)
+                        .setStrokeStyle(3, this.crosshairColor, 1)
+                        .setAlpha(this.crosshairAlpha)
+                        .setDepth(50);
+                    this.decoyMarkers.push({ ring, x: dx, y: dy });
+                    break;
+                }
+            }
+        }
     }
 
     // Guarantee exactly one active balloon carries the marker whenever any
@@ -395,6 +444,14 @@ export default class BalloonPopGameScene extends DichopticScene {
                     SynthSounds.miss();
                     this.recordDichopticTrial(false);
                 }
+                return;
+            }
+        }
+        // Tapping an empty fellow-eye decoy ring counts as a dichoptic miss
+        for (const d of this.decoyMarkers || []) {
+            if (Math.hypot(px - d.x, py - d.y) <= MARKER_RADIUS + 6) {
+                SynthSounds.miss();
+                this.recordDichopticTrial(false);
                 return;
             }
         }
@@ -466,6 +523,7 @@ export default class BalloonPopGameScene extends DichopticScene {
         EventBus.removeListener('safety-finish', this.safetyFinishHandler);
         EventBus.removeListener('safety-extend', this.safetyExtendHandler);
         EventBus.removeListener('toggle-pause', this.reactPauseHandler);
+        this.clearDecoyMarkers();
         if (this.safetyTimer) this.safetyTimer.stop();
         if (this.blurHandler) this.game.events.off('blur', this.blurHandler);
         this.input.setDefaultCursor('default');
@@ -637,6 +695,7 @@ export default class BalloonPopGameScene extends DichopticScene {
     }
 
     resetForNextLevel() {
+        this.clearDecoyMarkers();
         this.popped = 0;
         if (this.hud)
             this.hud.scoreText.setText(`★ ${this.popped}/${WIN_COUNT}`);

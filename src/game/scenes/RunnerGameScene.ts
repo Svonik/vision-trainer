@@ -111,6 +111,8 @@ export default class RunnerGameScene extends DichopticScene {
         // Game state
         this.scrollSpeed = SCROLL_SPEEDS[this.settings.speed] || 200;
         this.score = 0;
+        this.lives = 3;
+        this.invulnerableUntilMs = 0;
         this.obstaclesPassed = 0;
         this.totalSpawned = 0;
         this.isPaused = false;
@@ -187,7 +189,7 @@ export default class RunnerGameScene extends DichopticScene {
         this.nextCoinDelay = this.randomCoinDelay();
 
         // HUD (GRAY — both eyes)
-        this.hud = GameVisuals.createHUD(this, this.field);
+        this.hud = GameVisuals.createHUD(this, this.field, 3);
 
         // Pause button
         const pauseBtn = this.add
@@ -279,7 +281,7 @@ export default class RunnerGameScene extends DichopticScene {
         this.input.setDefaultCursor('default');
     }
 
-    update(_time, delta) {
+    update(time, delta) {
         if (
             this.escKey &&
             Phaser.Input.Keyboard.JustDown(this.escKey) &&
@@ -292,6 +294,11 @@ export default class RunnerGameScene extends DichopticScene {
         if (!this.runner) return;
 
         const dt = delta / 1000;
+        if (this.runnerVisual) {
+            this.runnerVisual.visible =
+                time >= this.invulnerableUntilMs ||
+                Math.floor(time / 120) % 2 === 0;
+        }
 
         // Jump input (Space / Up / W)
         if (
@@ -384,8 +391,11 @@ export default class RunnerGameScene extends DichopticScene {
             }
 
             // Collision detection (AABB)
-            if (this.checkCollision(this.runner, updated)) {
-                this.triggerGameOver();
+            if (
+                time >= this.invulnerableUntilMs &&
+                this.checkCollision(this.runner, updated)
+            ) {
+                this.loseLife(time);
                 return;
             }
 
@@ -422,6 +432,7 @@ export default class RunnerGameScene extends DichopticScene {
                     this.level,
                     elapsed,
                     `${this.score}m`,
+                    this.lives,
                 );
             }
         }
@@ -563,6 +574,9 @@ export default class RunnerGameScene extends DichopticScene {
             }
 
             if (updated.x + updated.r < this.field.x) {
+                if (!updated.collected) {
+                    this.recordDichopticTrial(false);
+                }
                 remove.push(i);
             }
         }
@@ -680,6 +694,19 @@ export default class RunnerGameScene extends DichopticScene {
         }
     }
 
+    loseLife(time) {
+        this.lives--;
+        SynthSounds.miss();
+        GameVFX.screenShake(this, 4, 150);
+        this.recordDichopticTrial(false);
+
+        if (this.lives <= 0) {
+            this.triggerGameOver();
+            return;
+        }
+        this.invulnerableUntilMs = time + 1500;
+    }
+
     triggerGameOver() {
         if (this.gameOver) return;
         this.gameOver = true;
@@ -699,9 +726,6 @@ export default class RunnerGameScene extends DichopticScene {
             this.runnerColor,
             10,
         );
-
-        // Record miss trial
-        this.recordDichopticTrial(false);
 
         this.time.delayedCall(400, () => {
             this.endGame();

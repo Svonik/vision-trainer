@@ -50,7 +50,9 @@ const SessionRow = React.memo(function SessionRow({
     const game = session.game ? getGameById(session.game) : undefined;
     const gameName = game
         ? t(game.titleKey)
-        : (session.game ?? t('progress.unknownGame'));
+        : session.game === 'dichoptic-video'
+          ? t('video.title')
+          : (session.game ?? t('progress.unknownGame'));
     const hitPct =
         session.hit_rate != null ? Math.round(session.hit_rate * 100) : 0;
     const speedLabel =

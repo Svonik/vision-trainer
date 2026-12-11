@@ -1,6 +1,12 @@
 // @ts-nocheck
 
-import { COLORS, GAME, PLATFORM_KEYBOARD_SPEED } from '../../modules/constants';
+import {
+    COLORS,
+    GAME,
+    PLATFORM_CONTROL_SMOOTHING,
+    PLATFORM_KEYBOARD_SPEED,
+    PLATFORM_POINTER_SENSITIVITY,
+} from '../../modules/constants';
 import { createGameSettings } from '../../modules/gameState';
 import { t } from '../../modules/i18n';
 import { createSafetyTimer } from '../../modules/safetyTimer';
@@ -8,6 +14,7 @@ import { getCalibration } from '../../modules/storage';
 import { getProtocol } from '../../modules/therapyProtocol';
 import { SynthSounds } from '../audio/SynthSounds';
 import { EventBus } from '../EventBus';
+import { pointerDragToVelocity, stepControl } from '../relativeControl';
 import { GameVFX } from '../vfx/GameVFX';
 import { GameVisuals } from '../vfx/GameVisuals';
 import DichopticScene, { resolveEyeChannelColors } from './DichopticScene';
@@ -332,15 +339,16 @@ export default class PongGameScene extends DichopticScene {
             Phaser.Input.Keyboard.KeyCodes.ESC,
         );
 
-        // Mouse Y → player paddle
+        // Relative vertical pointer control (velocity-integrated delta — no proprioception bypass)
+        this.paddleVY = 0;
+        this.pointerDragDY = 0;
+        this.lastPointerY = null;
         this.input.on('pointermove', (pointer) => {
-            if (!this.isPaused) {
-                this.playerPaddle.y = Phaser.Math.Clamp(
-                    pointer.y,
-                    this.field.y + this.paddleH / 2,
-                    this.field.y + this.field.h - this.paddleH / 2,
-                );
+            if (this.isPaused) return;
+            if (this.lastPointerY !== null) {
+                this.pointerDragDY += pointer.y - this.lastPointerY;
             }
+            this.lastPointerY = pointer.y;
         });
     }
 
@@ -484,6 +492,9 @@ export default class PongGameScene extends DichopticScene {
             this.input.setDefaultCursor('default');
             this.showPauseMenu();
         } else {
+            this.paddleVY = 0;
+            this.pointerDragDY = 0;
+            this.lastPointerY = null;
             this.physics.resume();
             this.safetyTimer.resume();
             this.input.setDefaultCursor('none');
@@ -576,19 +587,35 @@ export default class PongGameScene extends DichopticScene {
         if (this.isPaused) return;
         if (!this.playerPaddle) return;
 
-        // Keyboard movement for player paddle (up/down arrows)
+        // Relative velocity-integrated vertical movement for player paddle
         const ph = this.paddleH;
         const { y: fy, h: fh } = this.field;
+        let commandVy = 0;
         if (this.cursors.up.isDown) {
-            this.playerPaddle.y -= PLATFORM_KEYBOARD_SPEED * (delta / 1000);
+            commandVy = -PLATFORM_KEYBOARD_SPEED;
         } else if (this.cursors.down.isDown) {
-            this.playerPaddle.y += PLATFORM_KEYBOARD_SPEED * (delta / 1000);
+            commandVy = PLATFORM_KEYBOARD_SPEED;
+        } else {
+            commandVy = pointerDragToVelocity(
+                this.pointerDragDY,
+                delta,
+                PLATFORM_POINTER_SENSITIVITY,
+            );
         }
-        this.playerPaddle.y = Phaser.Math.Clamp(
-            this.playerPaddle.y,
-            fy + ph / 2,
-            fy + fh - ph / 2,
+        this.pointerDragDY = 0;
+        const nextControl = stepControl(
+            { x: this.playerPaddle.y, vx: this.paddleVY },
+            commandVy,
+            {
+                minX: fy + ph / 2,
+                maxX: fy + fh - ph / 2,
+                smoothing: PLATFORM_CONTROL_SMOOTHING,
+                maxSpeed: PLATFORM_KEYBOARD_SPEED,
+            },
+            delta,
         );
+        this.playerPaddle.y = nextControl.x;
+        this.paddleVY = nextControl.vx;
         this.playerPaddle.body.reset(this.playerPaddle.x, this.playerPaddle.y);
 
         // AI update

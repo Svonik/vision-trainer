@@ -182,6 +182,33 @@ describe('OnboardingWizard', () => {
         expect(screen.getByText(/какой глаз тренируем/i)).toBeInTheDocument();
     });
 
+    it('shows clinical strabismus warning and saves strabismus_warning_acknowledged when strabismus is chosen', () => {
+        render(
+            <MemoryRouter>
+                <OnboardingWizard />
+            </MemoryRouter>,
+        );
+        fireEvent.click(screen.getByRole('checkbox'));
+        fireEvent.click(screen.getByRole('button', { name: /продолжить/i }));
+        fireEvent.click(screen.getByText(/красная слева/i));
+        fireEvent.click(screen.getByRole('button', { name: /продолжить/i }));
+        fireEvent.click(screen.getByText(/8-12 лет/i));
+        fireEvent.click(screen.getByRole('button', { name: /продолжить/i }));
+
+        fireEvent.click(screen.getByRole('button', { name: /^страбизм$/i }));
+        expect(screen.getByRole('alert')).toHaveTextContent(/косоглаз/i);
+        fireEvent.click(
+            screen.getByRole('button', { name: /понятно, продолжить/i }),
+        );
+
+        expect(saveCalibration).toHaveBeenCalledWith(
+            expect.objectContaining({
+                amblyopia_type: 'strabismus',
+                strabismus_warning_acknowledged: true,
+            }),
+        );
+    });
+
     it('progresses from weak eye to contrast slider step', () => {
         render(
             <MemoryRouter>

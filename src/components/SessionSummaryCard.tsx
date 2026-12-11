@@ -11,16 +11,22 @@ import {
     completeCourse,
     getActiveCourse,
     getCourseProgress,
+    pauseCourse,
 } from '@/modules/therapyCourse';
 import {
     getConsecutiveAdverseCount,
+    hasRecentDiplopia,
     shouldAlertDoctor,
 } from '@/modules/wellnessCheck';
 
 interface SessionSummaryCardProps {
     readonly summary: SessionSummary;
     readonly onContinue: () => void;
-    readonly onWellnessPost?: (eyeStrain: boolean, headache: boolean) => void;
+    readonly onWellnessPost?: (
+        eyeStrain: boolean,
+        headache: boolean,
+        diplopia: boolean,
+    ) => void;
     readonly isTrainingInProgress?: boolean;
 }
 
@@ -81,13 +87,14 @@ export function SessionSummaryCard({
 }: SessionSummaryCardProps) {
     const [eyeStrain, setEyeStrain] = useState(false);
     const [headache, setHeadache] = useState(false);
+    const [diplopia, setDiplopia] = useState(false);
     const sessions = getCachedSessions();
 
     // GamePage/TrainingPlayPage append the current session with
-    // postEyeStrain:false, postHeadache:false before showing this card. Project
-    // the user's live toggle state onto the latest session so adverse-symptom
-    // streaks and doctor alerts reflect the current session accurately.
-    const hasCurrentAdverse = eyeStrain || headache;
+    // postEyeStrain:false, postHeadache:false, postDiplopia:false before showing
+    // this card. Project the user's live toggle state onto the latest session so
+    // adverse-symptom streaks and diplopia alerts reflect this session at once.
+    const hasCurrentAdverse = eyeStrain || headache || diplopia;
     const projectedSessions: readonly SessionResult[] =
         sessions.length > 0
             ? [
@@ -101,6 +108,7 @@ export function SessionSummaryCard({
                           }),
                           postEyeStrain: eyeStrain,
                           postHeadache: headache,
+                          postDiplopia: diplopia,
                       },
                   },
               ]
@@ -111,12 +119,12 @@ export function SessionSummaryCard({
             : hasCurrentAdverse
               ? 1
               : 0;
-    const doctorAlert = effectiveAdverseCount >= 3;
+    const diplopiaAlert = diplopia || hasRecentDiplopia(projectedSessions);
+    const doctorAlert = diplopiaAlert || effectiveAdverseCount >= 3;
     const courseComplete = isCourseGoalMet(projectedSessions);
-    const nextAction = getNextActionMessage(
-        projectedSessions,
-        isTrainingInProgress,
-    );
+    const nextAction = diplopiaAlert
+        ? t('next.see_doctor')
+        : getNextActionMessage(projectedSessions, isTrainingInProgress);
     const buttonText = getContinueButtonText(projectedSessions);
 
     const message =
@@ -127,8 +135,10 @@ export function SessionSummaryCard({
               : t('summary.try_again');
 
     const handleContinue = () => {
-        onWellnessPost?.(eyeStrain, headache);
-        if (courseComplete) {
+        onWellnessPost?.(eyeStrain, headache, diplopia);
+        if (diplopiaAlert) {
+            pauseCourse();
+        } else if (courseComplete) {
             completeCourse();
         }
         onContinue();
@@ -192,12 +202,22 @@ export function SessionSummaryCard({
                     value={headache}
                     onChange={setHeadache}
                 />
+                <WellnessToggle
+                    label={t('wellness.post_diplopia')}
+                    value={diplopia}
+                    onChange={setDiplopia}
+                />
             </div>
 
             {doctorAlert && (
-                <div className="w-full p-3 rounded-xl bg-red-500/20 border border-red-500/40 text-center">
+                <div
+                    role="alert"
+                    className="w-full p-3 rounded-xl bg-red-500/20 border border-red-500/40 text-center"
+                >
                     <p className="text-sm font-bold text-[var(--warning)]">
-                        {t('wellness.alert_doctor')}
+                        {diplopiaAlert
+                            ? t('wellness.diplopia_stop_alert')
+                            : t('wellness.alert_doctor')}
                     </p>
                 </div>
             )}

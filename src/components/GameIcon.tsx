@@ -428,6 +428,31 @@ const ICON_CONFIGS: Record<
             </>
         ),
     },
+    superimpose: {
+        bg: 'var(--cyan-soft)',
+        render: (s) => (
+            <>
+                <rect
+                    x={s * 0.2}
+                    y={s * 0.2}
+                    width={s * 0.6}
+                    height={s * 0.6}
+                    rx={4}
+                    fill="none"
+                    stroke="white"
+                    strokeWidth={2}
+                    opacity={0.85}
+                />
+                <circle
+                    cx={s * 0.5}
+                    cy={s * 0.5}
+                    r={s * 0.16}
+                    fill="white"
+                    opacity={0.75}
+                />
+            </>
+        ),
+    },
 };
 
 export function GameIcon({ gameId, size = 48, className = '' }: GameIconProps) {

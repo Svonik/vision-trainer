@@ -46,6 +46,7 @@ export interface SessionResult {
         preSession: string;
         postEyeStrain: boolean;
         postHeadache: boolean;
+        postDiplopia?: boolean;
         timestamp: string;
     } | null;
     [key: string]: unknown;

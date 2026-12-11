@@ -169,6 +169,17 @@ export default class ShootingGalleryGameScene extends DichopticScene {
         const ccy = fy + fh / 2;
         GameVisuals.styledCross(this, ccx, ccy, crossSize);
 
+        // Move drifting empty fellow-eye decoy rings and wrap across field
+        for (const d of this.decoyMarkers || []) {
+            d.x += d.speed * dtSec;
+            if (d.speed > 0 && d.x > this.field.x + this.field.w + d.r + 10) {
+                d.x = this.field.x - d.r;
+            } else if (d.speed < 0 && d.x < this.field.x - d.r - 10) {
+                d.x = this.field.x + this.field.w + d.r;
+            }
+            d.ring?.setPosition(d.x, d.y);
+        }
+
         // HUD
         this.hud = GameVisuals.createHUD(this, this.field);
 
@@ -186,6 +197,7 @@ export default class ShootingGalleryGameScene extends DichopticScene {
         this.crosshair = this.add.graphics();
         this.drawCrosshair(ccx, ccy);
         this.crosshairPosition = { x: ccx, y: ccy };
+        this.decoyMarkers = [];
         this.onFellowAlphaChange((alpha) => {
             this.crosshairAlpha = alpha;
             if (this.crosshairPosition) {
@@ -196,6 +208,9 @@ export default class ShootingGalleryGameScene extends DichopticScene {
             }
             if (this.markedTarget?.marker) {
                 this.markedTarget.marker.setAlpha(alpha);
+            }
+            for (const d of this.decoyMarkers || []) {
+                d.ring?.setAlpha?.(alpha);
             }
         });
 
@@ -434,6 +449,41 @@ export default class ShootingGalleryGameScene extends DichopticScene {
         entry.marker = marker;
         entry.hasMarker = true;
         this.markedTarget = entry;
+        this.ensureDecoyMarkers();
+    }
+
+    clearDecoyMarkers() {
+        for (const d of this.decoyMarkers || []) {
+            d.ring?.destroy?.();
+        }
+        this.decoyMarkers = [];
+    }
+
+    ensureDecoyMarkers() {
+        if (!this.field || !this.laneYs?.length || this.laneYs.length < 2) {
+            return;
+        }
+        const desired = this.level >= 2 ? 2 : 1;
+        while (this.decoyMarkers.length < desired) {
+            const gapIdx = Math.floor(Math.random() * (this.laneYs.length - 1));
+            const y = (this.laneYs[gapIdx] + this.laneYs[gapIdx + 1]) / 2;
+            const goingRight = Math.random() > 0.5;
+            const r = 18 + MARKER_EXTRA_RADIUS;
+            const x = goingRight
+                ? this.field.x - r
+                : this.field.x + this.field.w + r;
+            const speed =
+                100 *
+                (this.speedMul || 1) *
+                (1 + (this.level - 1) * 0.1) *
+                (goingRight ? 1 : -1);
+            const ring = this.add
+                .circle(x, y, r, this.crosshairColor, 0)
+                .setStrokeStyle(3, this.crosshairColor, 1)
+                .setAlpha(this.crosshairAlpha)
+                .setDepth(50);
+            this.decoyMarkers.push({ ring, x, y, speed, r });
+        }
     }
 
     // Guarantee exactly one active target carries the marker whenever any
@@ -584,6 +634,17 @@ export default class ShootingGalleryGameScene extends DichopticScene {
         }
         this.ensureMarkedTarget();
 
+        // Move drifting empty fellow-eye decoy rings and wrap across field
+        for (const d of this.decoyMarkers || []) {
+            d.x += d.speed * dtSec;
+            if (d.speed > 0 && d.x > this.field.x + this.field.w + d.r + 10) {
+                d.x = this.field.x - d.r;
+            } else if (d.speed < 0 && d.x < this.field.x - d.r - 10) {
+                d.x = this.field.x + this.field.w + d.r;
+            }
+            d.ring?.setPosition(d.x, d.y);
+        }
+
         // HUD
         if (this.hud) {
             const ammoStr = `${this.score}pt | ${this.ammo}`;
@@ -711,6 +772,7 @@ export default class ShootingGalleryGameScene extends DichopticScene {
     }
 
     resetForNextLevel() {
+        this.clearDecoyMarkers();
         this.score = 0;
         this.ammo = AMMO_PER_ROUND;
         // Increase difficulty: more points needed, faster spawns
@@ -762,6 +824,7 @@ export default class ShootingGalleryGameScene extends DichopticScene {
         EventBus.removeListener('safety-finish', this.safetyFinishHandler);
         EventBus.removeListener('safety-extend', this.safetyExtendHandler);
         EventBus.removeListener('toggle-pause', this.reactPauseHandler);
+        this.clearDecoyMarkers();
         if (this.safetyTimer) this.safetyTimer.stop();
         if (this.blurHandler) this.game.events.off('blur', this.blurHandler);
         this.input.setDefaultCursor('default');

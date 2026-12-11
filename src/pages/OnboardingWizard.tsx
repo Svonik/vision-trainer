@@ -78,7 +78,11 @@ export function OnboardingWizard() {
     };
 
     const handleAmblyopiaTypeSelect = (amblyopiaType: AmblyopiaType) => {
-        save({ amblyopia_type: amblyopiaType });
+        save({
+            amblyopia_type: amblyopiaType,
+            strabismus_warning_acknowledged:
+                amblyopiaType === 'strabismus' || amblyopiaType === 'mixed',
+        });
         setDirection(1);
         setStep('weak_eye');
     };

@@ -61,6 +61,11 @@ const TrainingSummaryPage = lazy(() =>
         default: m.TrainingSummaryPage,
     })),
 );
+const DichopticVideoPage = lazy(() =>
+    import('./pages/DichopticVideoPage').then((m) => ({
+        default: m.DichopticVideoPage,
+    })),
+);
 
 function isOnboardingComplete() {
     return isDisclaimerAccepted() && getCalibration().suppression_passed;
@@ -205,6 +210,16 @@ function App() {
                                     <TrainingSettingsGuard>
                                         <TrainingPlayPage />
                                     </TrainingSettingsGuard>
+                                </CalibrationGuard>
+                            </DisclaimerGuard>
+                        }
+                    />
+                    <Route
+                        path="/video"
+                        element={
+                            <DisclaimerGuard>
+                                <CalibrationGuard>
+                                    <DichopticVideoPage />
                                 </CalibrationGuard>
                             </DisclaimerGuard>
                         }

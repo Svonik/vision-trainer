@@ -7,8 +7,11 @@ import { MathGate } from '@/components/MathGate';
 import { GAME_SCENE_MAP, getStartEvent } from '@/config/gameScenes';
 import { formatTime } from '@/lib/formatTime';
 import type { SessionResult } from '@/modules/gameState';
-import type { WellnessLevel } from '@/modules/wellnessCheck';
-import { shouldAlertDoctor } from '@/modules/wellnessCheck';
+import {
+    hasRecentDiplopia,
+    shouldAlertDoctor,
+    type WellnessLevel,
+} from '@/modules/wellnessCheck';
 import { LandscapePrompt } from '../components/LandscapePrompt';
 import { PhaserErrorBoundary } from '../components/PhaserErrorBoundary';
 import { PhaserLoadingScreen } from '../components/PhaserLoadingScreen';
@@ -250,6 +253,7 @@ export function TrainingPlayPage() {
                           preSession: level,
                           postEyeStrain: false,
                           postHeadache: false,
+                          postDiplopia: false,
                           timestamp: new Date().toISOString(),
                       },
                   }
@@ -533,6 +537,11 @@ export function TrainingPlayPage() {
                             }
                             onContinue={() => {
                                 setShowSummary(false);
+                                if (hasRecentDiplopia(getCachedSessions())) {
+                                    setPendingAction(null);
+                                    navigate('/mode-select');
+                                    return;
+                                }
                                 if (pendingAction) {
                                     pendingAction();
                                     setPendingAction(null);

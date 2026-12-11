@@ -2,7 +2,7 @@
 const THERAPY_GROUPS = {
     warmup: ['balloonpop', 'catchmonsters', 'whackmole', 'shootinggallery'], // Saccades & localization
     tracking: ['frogger', 'pong', 'runner', 'knifehit'], // Smooth pursuit & timing
-    fusionSimple: ['catcher', 'flappy', 'pacman', 'mazerunner'], // Basic binocular
+    fusionSimple: ['catcher', 'flappy', 'pacman', 'mazerunner', 'superimpose'], // Basic binocular & Grade I superimposition
     fusionComplex: ['breakout', 'invaders', 'asteroid'], // Advanced binocular
     cognitive: [
         'memorytiles',
@@ -125,4 +125,5 @@ export const GAME_TITLE_KEYS: Record<string, string> = {
     pacman: 'gameSelect.pacman.title',
     mazerunner: 'gameSelect.mazerunner.title',
     shootinggallery: 'gameSelect.shootinggallery.title',
+    superimpose: 'gameSelect.superimpose.title',
 };

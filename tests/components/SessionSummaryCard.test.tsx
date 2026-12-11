@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { SessionSummaryCard } from '../../src/components/SessionSummaryCard';
 import { getCachedSessions } from '../../src/modules/sessionCache';
 import type { SessionSummary } from '../../src/modules/sessionSummary';
+import { pauseCourse } from '../../src/modules/therapyCourse';
 
 vi.mock('../../src/modules/sessionCache', () => ({
     getCachedSessions: vi.fn(() => []),
@@ -11,6 +12,7 @@ vi.mock('../../src/modules/sessionCache', () => ({
 vi.mock('../../src/modules/therapyCourse', () => ({
     getActiveCourse: vi.fn(() => null),
     completeCourse: vi.fn(),
+    pauseCourse: vi.fn(),
     getCourseProgress: vi.fn(() => ({
         completedSessions: 0,
         targetSessions: 0,
@@ -136,5 +138,50 @@ describe('SessionSummaryCard', () => {
         expect(
             screen.getByText(/рекомендуем обратиться к врачу/i),
         ).toBeInTheDocument();
+    });
+
+    it('triggers immediate diplopia stop alert on 1st episode and pauses course on continue', () => {
+        vi.mocked(getCachedSessions).mockReturnValue([
+            {
+                game: 'catcher',
+                timestamp: '2026-03-17T10:00:00Z',
+                duration_s: 300,
+                caught: 10,
+                total_spawned: 20,
+                hit_rate: 0.5,
+                contrast_left: 100,
+                contrast_right: 30,
+                speed: 'slow',
+                eye_config: 'platform_right',
+                wellness: {
+                    preSession: 'good',
+                    postEyeStrain: false,
+                    postHeadache: false,
+                    postDiplopia: false,
+                    timestamp: '2026-03-17T10:05:00Z',
+                },
+            },
+        ]);
+        const onWellnessPost = vi.fn();
+        const onContinue = vi.fn();
+
+        render(
+            <SessionSummaryCard
+                summary={makeSummary(50)}
+                onWellnessPost={onWellnessPost}
+                onContinue={onContinue}
+            />,
+        );
+
+        const yesButtons = screen.getAllByRole('button', { name: 'Да' });
+        // 3rd toggle = postDiplopia
+        fireEvent.click(yesButtons[2]);
+
+        expect(screen.getByRole('alert')).toHaveTextContent(/диплопия/i);
+
+        fireEvent.click(screen.getByRole('button', { name: /продолжить/i }));
+        expect(onWellnessPost).toHaveBeenCalledWith(false, false, true);
+        expect(pauseCourse).toHaveBeenCalledTimes(1);
+        expect(onContinue).toHaveBeenCalledTimes(1);
     });
 });

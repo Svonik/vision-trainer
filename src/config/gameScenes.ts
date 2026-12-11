@@ -21,6 +21,7 @@ export const GAME_SCENE_MAP: Record<string, string> = {
     pacman: 'PacmanGameScene',
     mazerunner: 'MazeRunnerGameScene',
     shootinggallery: 'ShootingGalleryGameScene',
+    superimpose: 'SuperimposeGameScene',
 };
 
 export const START_EVENT_MAP = {
@@ -46,6 +47,7 @@ export const START_EVENT_MAP = {
     pacman: 'start-pacman-game',
     mazerunner: 'start-mazerunner-game',
     shootinggallery: 'start-shootinggallery-game',
+    superimpose: 'start-superimpose-game',
 } as const satisfies Record<string, string>;
 
 export type StartEventName =

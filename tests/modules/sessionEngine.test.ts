@@ -15,8 +15,8 @@ function makeTrainingSessions(count: number): SessionRecord[] {
 }
 
 describe('sessionEngine', () => {
-    it('registers all 22 configured games in GAME_TITLE_KEYS', () => {
-        expect(Object.keys(GAME_TITLE_KEYS)).toHaveLength(22);
+    it('registers all 23 configured games in GAME_TITLE_KEYS', () => {
+        expect(Object.keys(GAME_TITLE_KEYS)).toHaveLength(23);
         for (const g of GAMES) {
             const routeId = g.id === 'binocular-catcher' ? 'catcher' : g.id;
             expect(GAME_TITLE_KEYS[routeId]).toBe(g.titleKey);
@@ -44,7 +44,13 @@ describe('sessionEngine', () => {
         const slot3At6 = generateSession(makeTrainingSessions(6))[2];
         const slot3At9 = generateSession(makeTrainingSessions(9))[2];
 
-        expect(['catcher', 'flappy', 'pacman', 'mazerunner']).toContain(slot3At0);
+        expect([
+            'catcher',
+            'flappy',
+            'pacman',
+            'mazerunner',
+            'superimpose',
+        ]).toContain(slot3At0);
         expect(['breakout', 'invaders', 'asteroid']).toContain(slot3At3);
         expect([
             'memorytiles',
@@ -55,6 +61,12 @@ describe('sessionEngine', () => {
             'match3',
             'slidingpuzzle',
         ]).toContain(slot3At6);
-        expect(['catcher', 'flappy', 'pacman', 'mazerunner']).toContain(slot3At9);
+        expect([
+            'catcher',
+            'flappy',
+            'pacman',
+            'mazerunner',
+            'superimpose',
+        ]).toContain(slot3At9);
     });
 });
