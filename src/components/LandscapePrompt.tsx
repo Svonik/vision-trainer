@@ -12,13 +12,15 @@ export function LandscapePrompt() {
             setShouldShow((prev) => (prev === show ? prev : show));
         };
         check();
+        const onOrientationChange = () => requestAnimationFrame(check);
         window.addEventListener('resize', check);
-        window.addEventListener('orientationchange', () =>
-            requestAnimationFrame(check),
-        );
+        window.addEventListener('orientationchange', onOrientationChange);
         return () => {
             window.removeEventListener('resize', check);
-            window.removeEventListener('orientationchange', check);
+            window.removeEventListener(
+                'orientationchange',
+                onOrientationChange,
+            );
         };
     }, []);
 

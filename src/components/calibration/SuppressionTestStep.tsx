@@ -6,6 +6,7 @@ import { t } from '../../modules/i18n';
 
 interface Props {
     glassesType: GlassesType;
+    weakEye?: 'left' | 'right';
     onComplete: (balancePoint: number) => void;
     trials?: number;
 }
@@ -56,11 +57,12 @@ function TestSlider({
 
 export function SuppressionTestStep({
     glassesType,
+    weakEye = 'left',
     onComplete,
     trials = 2,
 }: Props) {
     const [currentTrial, setCurrentTrial] = useState(0);
-    const [contrast, setContrast] = useState(MIN);
+    const [contrast, setContrast] = useState(MAX);
     const [results, setResults] = useState<number[]>([]);
     const eyeColors = getEyeColors(glassesType);
 
@@ -72,10 +74,10 @@ export function SuppressionTestStep({
 
         if (isLastTrial) {
             /**
-             * Quantitative suppression test: patient raises fellow-eye contrast
-             * until both stimuli are seen — that contrast is the balance point
-             * (clinically 20-40%), averaged across trials — Hess et al. 2010;
-             * Li et al. 2011.
+             * Quantitative suppression test: amblyopic (weak) eye stays at
+             * 100%, while fellow (strong) eye starts at 100% and steps down
+             * until both stimuli are simultaneously perceived — Hess et al.
+             * 2010; Li et al. 2011.
              */
             const balancePoint = Math.round(
                 newResults.reduce((sum, v) => sum + v, 0) / newResults.length,
@@ -83,12 +85,13 @@ export function SuppressionTestStep({
             onComplete(balancePoint);
         } else {
             setResults(newResults);
-            setContrast(MIN);
+            setContrast(MAX);
             setCurrentTrial((prev) => prev + 1);
         }
     }, [contrast, results, isLastTrial, onComplete]);
 
-    const rightOpacity = contrast / 100;
+    const leftOpacity = weakEye === 'left' ? 1 : contrast / 100;
+    const rightOpacity = weakEye === 'right' ? 1 : contrast / 100;
 
     return (
         <div className="flex flex-col items-center justify-center min-h-screen p-6 space-y-8">
@@ -111,22 +114,22 @@ export function SuppressionTestStep({
                 </span>
             </div>
 
-            {/* Live preview squares with glow */}
-            <div className="flex gap-8 items-center justify-center py-4">
+            {/* Pure black anaglyph stage prevents lens crosstalk */}
+            <div className="flex gap-8 items-center justify-center bg-black rounded-3xl px-8 py-6">
                 <div
-                    className="w-28 h-28 rounded-2xl"
+                    data-eye="left"
+                    className="w-28 h-28 rounded-2xl transition-opacity duration-200"
                     style={{
                         backgroundColor: eyeColors.leftHex,
-                        opacity: 1,
-                        boxShadow: `0 0 24px rgba(${eyeColors.leftRgbCss}, 0.4)`,
+                        opacity: leftOpacity,
                     }}
                 />
                 <div
+                    data-eye="right"
                     className="w-28 h-28 rounded-2xl transition-opacity duration-200"
                     style={{
                         backgroundColor: eyeColors.rightHex,
                         opacity: rightOpacity,
-                        boxShadow: `0 0 24px rgba(${eyeColors.rightRgbCss}, ${rightOpacity * 0.4})`,
                     }}
                 />
             </div>

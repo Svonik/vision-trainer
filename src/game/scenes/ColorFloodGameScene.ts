@@ -56,15 +56,31 @@ export default class ColorFloodGameScene extends DichopticScene {
         this.safetyExtendHandler = () => {
             if (this.safetyTimer?.canExtend()) {
                 this.safetyTimer.extend();
+                this.safetyTimer.resume();
                 this.isPaused = false;
+                if (this.pauseOverlay) {
+                    this.pauseOverlay.forEach((el) => el.destroy());
+                    this.pauseOverlay = null;
+                }
+            }
+        };
+        this.reactPauseHandler = (data) => {
+            if (
+                data?.source === 'react' &&
+                this.safetyTimer &&
+                !this.countdownActive &&
+                !this.gameEnded
+            ) {
+                this.togglePause();
             }
         };
 
         EventBus.on('start-colorflood-game', this.startGameHandler);
         EventBus.on('safety-finish', this.safetyFinishHandler);
         EventBus.on('safety-extend', this.safetyExtendHandler);
+        EventBus.on('toggle-pause', this.reactPauseHandler);
 
-        this.events.on('shutdown', this.shutdown, this);
+        this.registerLifecycleCleanup(() => this.shutdown());
 
         EventBus.emit('current-scene-ready', this);
     }
@@ -142,20 +158,38 @@ export default class ColorFloodGameScene extends DichopticScene {
         const protocol = getProtocol(calibration.age_group || '8-12');
         this.safetyTimer = createSafetyTimer({
             onWarning: () =>
-                EventBus.emit('safety-timer-warning', { type: 'warning' }),
-            onBreak: () =>
-                EventBus.emit('safety-timer-warning', { type: 'break' }),
+                EventBus.emit('safety-timer-warning', {
+                    type: 'warning',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                }),
+            onBreak: () => {
+                if (!this.isPaused) {
+                    this.isPaused = true;
+                    this.safetyTimer?.pause();
+                }
+                EventBus.emit('safety-timer-warning', {
+                    type: 'break',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                });
+            },
             protocol,
+            initialElapsedMs: this.settings.sessionElapsedMs ?? 0,
         });
 
         this.isPaused = false;
+        this.countdownActive = true;
         this.pauseOverlay = null;
         this.gameEnded = false;
         this.isLocked = true;
+        this.escKey = this.input.keyboard?.addKey(
+            Phaser.Input.Keyboard.KeyCodes.ESC,
+        );
 
         // Tab blur auto-pause
         this.blurHandler = () => {
-            if (!this.isPaused) this.togglePause();
+            if (!this.isPaused && !this.countdownActive && !this.gameEnded) {
+                this.togglePause();
+            }
         };
         this.game.events.on('blur', this.blurHandler);
 
@@ -163,7 +197,8 @@ export default class ColorFloodGameScene extends DichopticScene {
         const ccy = fy + fh / 2;
 
         GameVFX.countdown(this, ccx, ccy, () => {
-            if (!this.scene.isActive()) return;
+            this.countdownActive = false;
+            if (!this.scene.isActive() || this.gameEnded) return;
             this.isLocked = false;
             this.safetyTimer.start();
         });
@@ -548,18 +583,18 @@ export default class ColorFloodGameScene extends DichopticScene {
         // Redraw grid
         this.updateFloodHighlight();
 
-        // Check win/lose
+        // Check win/lose — lock immediately to prevent duplicate clicks during 300ms transition
         const totalCells = this.gridSize * this.gridSize;
         if (this.floodRegion.size >= totalCells) {
-            // Win!
+            this.isLocked = true;
             this.time.delayedCall(300, () => {
-                if (!this.scene.isActive()) return;
+                if (!this.scene.isActive() || this.gameEnded) return;
                 this.nextLevel();
             });
         } else if (this.movesUsed >= this.maxMoves) {
-            // Out of moves
+            this.isLocked = true;
             this.time.delayedCall(300, () => {
-                if (!this.scene.isActive()) return;
+                if (!this.scene.isActive() || this.gameEnded) return;
                 this.endGame(false);
             });
         }
@@ -593,6 +628,22 @@ export default class ColorFloodGameScene extends DichopticScene {
     updateFellowEyeAlpha(alpha) {
         this.alphaA = alpha;
         this.typeColors = this.buildTypeColors();
+        if (this.buttonObjects?.length) {
+            const btnSize = 40;
+            for (const obj of this.buttonObjects) {
+                this.drawButtonCell(
+                    obj.gfx,
+                    obj.bx,
+                    obj.by,
+                    btnSize,
+                    obj.typeIdx,
+                    false,
+                );
+            }
+        }
+        if (this.cellObjects?.length) {
+            this.updateFloodHighlight();
+        }
     }
 
     // --- Pause ---
@@ -616,18 +667,22 @@ export default class ColorFloodGameScene extends DichopticScene {
 
         const bg = this.add
             .rectangle(cx, cy, 300, 200, COLORS.BLACK, 0.85)
-            .setStrokeStyle(2, COLORS.GRAY);
+            .setStrokeStyle(2, COLORS.GRAY)
+            .setDepth(1000)
+            .setInteractive();
         const title = this.add
             .text(cx, cy - 50, t('game.pause'), {
                 fontSize: '24px',
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1001);
 
         const resumeBtn = this.add
             .rectangle(cx, cy + 10, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const resumeText = this.add
             .text(cx, cy + 10, t('game.resume'), {
@@ -635,12 +690,17 @@ export default class ColorFloodGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
-        resumeBtn.on('pointerup', () => this.togglePause());
+            .setOrigin(0.5)
+            .setDepth(1002);
+        resumeBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.togglePause();
+        });
 
         const quitBtn = this.add
             .rectangle(cx, cy + 60, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const quitText = this.add
             .text(cx, cy + 60, t('game.quit'), {
@@ -648,8 +708,12 @@ export default class ColorFloodGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
-        quitBtn.on('pointerup', () => this.endGame(false));
+            .setOrigin(0.5)
+            .setDepth(1002);
+        quitBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.endGame(false);
+        });
 
         this.pauseOverlay = [
             bg,
@@ -758,14 +822,25 @@ export default class ColorFloodGameScene extends DichopticScene {
     // --- Update loop ---
     update() {
         if (!this.safetyTimer) return;
+        if (
+            this.escKey &&
+            Phaser.Input.Keyboard.JustDown(this.escKey) &&
+            !this.countdownActive &&
+            !this.gameEnded
+        ) {
+            this.togglePause();
+            return;
+        }
 
+        const elapsed = this.safetyTimer.getElapsedMs();
+        this.emitTimerTick(elapsed);
         // HUD update
         const movesRemaining = this.maxMoves - this.movesUsed;
         if (this.hud) {
             GameVisuals.updateHUD(
                 this.hud,
                 this.level,
-                this.safetyTimer.getElapsedMs(),
+                elapsed,
                 `${movesRemaining} ходов`,
             );
         }
@@ -776,6 +851,7 @@ export default class ColorFloodGameScene extends DichopticScene {
         EventBus.removeListener('start-colorflood-game', this.startGameHandler);
         EventBus.removeListener('safety-finish', this.safetyFinishHandler);
         EventBus.removeListener('safety-extend', this.safetyExtendHandler);
+        EventBus.removeListener('toggle-pause', this.reactPauseHandler);
         if (this.safetyTimer) this.safetyTimer.stop();
         if (this.blurHandler) this.game.events.off('blur', this.blurHandler);
     }

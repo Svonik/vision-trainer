@@ -8,7 +8,6 @@ import { getCalibration } from '../../modules/storage';
 import { getProtocol } from '../../modules/therapyProtocol';
 import { SynthSounds } from '../audio/SynthSounds';
 import {
-    CONTRAST_TWEEN_MS,
     FROGGER_CHANNELS,
     roleAlpha,
     roleColor,
@@ -48,15 +47,31 @@ export default class FroggerGameScene extends DichopticScene {
         this.safetyExtendHandler = () => {
             if (this.safetyTimer?.canExtend()) {
                 this.safetyTimer.extend();
+                this.safetyTimer.resume();
                 this.isPaused = false;
+                if (this.pauseOverlay) {
+                    this.pauseOverlay.forEach((el) => el.destroy());
+                    this.pauseOverlay = null;
+                }
+            }
+        };
+        this.reactPauseHandler = (data) => {
+            if (
+                data?.source === 'react' &&
+                this.safetyTimer &&
+                !this.countdownActive &&
+                !this.gameEnded
+            ) {
+                this.togglePause();
             }
         };
 
         EventBus.on('start-frogger-game', this.startGameHandler);
         EventBus.on('safety-finish', this.safetyFinishHandler);
         EventBus.on('safety-extend', this.safetyExtendHandler);
+        EventBus.on('toggle-pause', this.reactPauseHandler);
 
-        this.events.on('shutdown', this.shutdown, this);
+        this.registerLifecycleCleanup(() => this.shutdown());
 
         EventBus.emit('current-scene-ready', this);
     }
@@ -94,6 +109,7 @@ export default class FroggerGameScene extends DichopticScene {
         this.speedMultiplier = 1;
         this.lives = MAX_LIVES;
         this.crossings = 0;
+        this.totalCrossings = 0;
         this.deaths = 0;
 
         // Frame (both eyes)
@@ -209,7 +225,7 @@ export default class FroggerGameScene extends DichopticScene {
             }
         }
 
-        // Player (platformColor — one eye) — glow rect
+        // Player (platformColor — one eye) — pass alpha 1 to glowRect; setFellowEyeTargets applies fellowAlpha
         this.player = GameVisuals.glowRect(
             this,
             ccx,
@@ -217,31 +233,31 @@ export default class FroggerGameScene extends DichopticScene {
             PLAYER_W,
             PLAYER_H,
             this.platformColor,
-            this.platformAlpha,
+            1,
             4,
         );
 
-        // Eyes on the player — use platformColor to preserve dichoptic separation
+        // Eyes on the player — use platformColor + fellowAlpha via setFellowEyeTargets (never hardcoded 0.8)
         this.playerEyeL = this.add.circle(
             ccx - 6,
             this.startY - 4,
             4,
             this.platformColor,
-            0.8,
+            1,
         );
         this.playerEyeR = this.add.circle(
             ccx + 6,
             this.startY - 4,
             4,
             this.platformColor,
-            0.8,
+            1,
         );
 
         // Keep the player above the goal pad when they overlap.
         this.player.setDepth(10);
         this.playerEyeL.setDepth(11);
         this.playerEyeR.setDepth(11);
-        this.setFellowEyeTargets(this.player);
+        this.setFellowEyeTargets(this.player, this.playerEyeL, this.playerEyeR);
 
         // Goal lily-pad (amblyopic eye — opposite the player). A crossing only
         // counts when the player is aligned onto it, so the player's position
@@ -282,10 +298,22 @@ export default class FroggerGameScene extends DichopticScene {
         const protocol = getProtocol(calibration.age_group || '8-12');
         this.safetyTimer = createSafetyTimer({
             onWarning: () =>
-                EventBus.emit('safety-timer-warning', { type: 'warning' }),
-            onBreak: () =>
-                EventBus.emit('safety-timer-warning', { type: 'break' }),
+                EventBus.emit('safety-timer-warning', {
+                    type: 'warning',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                }),
+            onBreak: () => {
+                if (!this.isPaused) {
+                    this.isPaused = true;
+                    this.safetyTimer?.pause();
+                }
+                EventBus.emit('safety-timer-warning', {
+                    type: 'break',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                });
+            },
             protocol,
+            initialElapsedMs: this.settings.sessionElapsedMs ?? 0,
         });
 
         this.isPaused = false;
@@ -296,7 +324,9 @@ export default class FroggerGameScene extends DichopticScene {
 
         // Tab blur → auto-pause (store reference for cleanup)
         this.blurHandler = () => {
-            if (!this.isPaused) this.togglePause();
+            if (!this.isPaused && !this.countdownActive && !this.gameEnded) {
+                this.togglePause();
+            }
         };
         this.game.events.on('blur', this.blurHandler);
 
@@ -304,7 +334,10 @@ export default class FroggerGameScene extends DichopticScene {
 
         // Pause gameplay until countdown finishes
         this.isPaused = true;
+        this.countdownActive = true;
         GameVFX.countdown(this, ccx, ccy, () => {
+            this.countdownActive = false;
+            if (!this.scene.isActive()) return;
             this.isPaused = false;
             this.input.setDefaultCursor('none');
             this.safetyTimer.start();
@@ -315,6 +348,7 @@ export default class FroggerGameScene extends DichopticScene {
         EventBus.removeListener('start-frogger-game', this.startGameHandler);
         EventBus.removeListener('safety-finish', this.safetyFinishHandler);
         EventBus.removeListener('safety-extend', this.safetyExtendHandler);
+        EventBus.removeListener('toggle-pause', this.reactPauseHandler);
         if (this.safetyTimer) this.safetyTimer.stop();
         if (this.blurHandler) this.game.events.off('blur', this.blurHandler);
         this.input.setDefaultCursor('default');
@@ -322,9 +356,16 @@ export default class FroggerGameScene extends DichopticScene {
 
     update(_time, delta) {
         // Separate isDead (collision freeze) from isInGoalAnimation (goal freeze)
-        if (this.escKey && Phaser.Input.Keyboard.JustDown(this.escKey)) {
+        if (
+            this.escKey &&
+            Phaser.Input.Keyboard.JustDown(this.escKey) &&
+            !this.countdownActive
+        ) {
             this.togglePause();
             return;
+        }
+        if (this.safetyTimer && !this.isPaused && !this.gameEnded) {
+            this.emitTimerTick(this.safetyTimer.getElapsedMs());
         }
         if (
             this.isPaused ||
@@ -559,6 +600,7 @@ export default class FroggerGameScene extends DichopticScene {
 
     onPlayerReachedGoal() {
         this.crossings++;
+        this.totalCrossings++;
         if (this.hud)
             this.hud.scoreText.setText(`★ ${this.crossings}/${WIN_CROSSINGS}`);
 
@@ -600,7 +642,6 @@ export default class FroggerGameScene extends DichopticScene {
         });
     }
 
-
     togglePause() {
         this.isPaused = !this.isPaused;
         if (this.isPaused) {
@@ -623,18 +664,21 @@ export default class FroggerGameScene extends DichopticScene {
 
         const bg = this.add
             .rectangle(cx, cy, 300, 200, COLORS.BLACK, 0.85)
-            .setStrokeStyle(2, COLORS.GRAY);
+            .setStrokeStyle(2, COLORS.GRAY)
+            .setDepth(1000);
         const title = this.add
             .text(cx, cy - 50, t('game.pause'), {
                 fontSize: '24px',
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1001);
 
         const resumeBtn = this.add
             .rectangle(cx, cy + 10, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const resumeText = this.add
             .text(cx, cy + 10, t('game.resume'), {
@@ -642,12 +686,14 @@ export default class FroggerGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1002);
         resumeBtn.on('pointerup', () => this.togglePause());
 
         const quitBtn = this.add
             .rectangle(cx, cy + 60, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const quitText = this.add
             .text(cx, cy + 60, t('game.quit'), {
@@ -655,7 +701,8 @@ export default class FroggerGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1002);
         quitBtn.on('pointerup', () => this.endGame(false));
 
         this.pauseOverlay = [
@@ -724,16 +771,17 @@ export default class FroggerGameScene extends DichopticScene {
 
         this.safetyTimer.stop();
 
-        const totalSpawned = this.crossings + this.deaths;
+        const totalSpawned = this.totalCrossings + this.deaths;
         const result = {
             game: 'frogger',
             timestamp: new Date().toISOString(),
             duration_s: Math.round(this.safetyTimer.getElapsedMs() / 1000),
-            caught: this.crossings,
+            caught: this.totalCrossings,
             total_spawned: totalSpawned,
             hit_rate:
                 totalSpawned > 0
-                    ? Math.round((this.crossings / totalSpawned) * 100) / 100
+                    ? Math.round((this.totalCrossings / totalSpawned) * 100) /
+                      100
                     : 0,
             contrast_left: this.settings.contrastLeft,
             contrast_right: this.settings.contrastRight,

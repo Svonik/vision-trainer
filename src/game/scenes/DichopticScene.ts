@@ -8,6 +8,7 @@ import {
 } from '../../modules/contrastEngine';
 import { type GlassesType, getEyeColors } from '../../modules/glassesColors';
 import { CONTRAST_TWEEN_MS } from '../dichoptic/winChannels';
+import { EventBus } from '../EventBus';
 
 /** Minimal shape every scene's `settings` carries — see modules/gameState.ts GameSettings. */
 export interface DichopticSettings {
@@ -67,6 +68,8 @@ export default abstract class DichopticScene extends Phaser.Scene {
     private fellowEyeTargets: AlphaTarget[] = [];
     private amblyopicEyeTargets: AlphaTarget[] = [];
     private fellowAlphaListeners: FellowAlphaListener[] = [];
+    private lastTickEmitAt = 0;
+    private lifecycleCleanedUp = false;
 
     /**
      * Initialize the clinical contrast engine for this session. Call once
@@ -85,6 +88,36 @@ export default abstract class DichopticScene extends Phaser.Scene {
         this.fellowEyeTargets = [];
         this.amblyopicEyeTargets = [];
         this.fellowAlphaListeners = [];
+        this.lastTickEmitAt = 0;
+    }
+
+    /**
+     * Register idempotent cleanup across both 'shutdown' (scene switch) and
+     * 'destroy' (Phaser Game teardown — Phaser does NOT emit 'shutdown' when
+     * `game.destroy(true)` is called).
+     */
+    protected registerLifecycleCleanup(cleanupFn: () => void): void {
+        this.lifecycleCleanedUp = false;
+        const guarded = () => {
+            if (this.lifecycleCleanedUp) return;
+            this.lifecycleCleanedUp = true;
+            this.events?.off('shutdown', guarded);
+            this.events?.off('destroy', guarded);
+            cleanupFn();
+        };
+        this.events.once('shutdown', guarded);
+        this.events.once('destroy', guarded);
+    }
+
+    /**
+     * Emit 'timer-tick' to React header clock at ~1 Hz.
+     */
+    protected emitTimerTick(elapsedMs: number): void {
+        const now = Date.now();
+        if (now - this.lastTickEmitAt >= 900) {
+            this.lastTickEmitAt = now;
+            EventBus.emit('timer-tick', elapsedMs);
+        }
     }
 
     /**

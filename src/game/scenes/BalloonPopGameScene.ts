@@ -52,7 +52,6 @@ export function resolveChannelColors(
     return { crosshairColor: fellowColor, balloonColor: amblyopicColor };
 }
 
-
 export default class BalloonPopGameScene extends DichopticScene {
     constructor() {
         super('BalloonPopGameScene');
@@ -71,15 +70,32 @@ export default class BalloonPopGameScene extends DichopticScene {
         this.safetyExtendHandler = () => {
             if (this.safetyTimer?.canExtend()) {
                 this.safetyTimer.extend();
+                this.safetyTimer.resume();
                 this.isPaused = false;
+                this.balloons?.forEach((b) => b.tweenY.resume());
+                if (this.pauseOverlay) {
+                    this.pauseOverlay.forEach((el) => el.destroy());
+                    this.pauseOverlay = null;
+                }
+            }
+        };
+        this.reactPauseHandler = (data) => {
+            if (
+                data?.source === 'react' &&
+                this.safetyTimer &&
+                !this.countdownActive &&
+                !this.gameEnded
+            ) {
+                this.togglePause();
             }
         };
 
         EventBus.on('start-balloonpop-game', this.startGameHandler);
         EventBus.on('safety-finish', this.safetyFinishHandler);
         EventBus.on('safety-extend', this.safetyExtendHandler);
+        EventBus.on('toggle-pause', this.reactPauseHandler);
 
-        this.events.on('shutdown', this.shutdown, this);
+        this.registerLifecycleCleanup(() => this.shutdown());
 
         EventBus.emit('current-scene-ready', this);
     }
@@ -123,7 +139,10 @@ export default class BalloonPopGameScene extends DichopticScene {
 
         // Score
         this.popped = 0;
+        this.totalPopped = 0;
         this.totalBalloons = 0;
+        this.pendingSpawns = 0;
+        this.resumeGraceUntil = 0;
 
         // HUD
         this.hud = GameVisuals.createHUD(this, this.field);
@@ -155,20 +174,40 @@ export default class BalloonPopGameScene extends DichopticScene {
             }
         });
         this.input.on('pointerup', (pointer) => {
-            if (!this.isPaused) {
+            if (
+                !this.isPaused &&
+                !this.countdownActive &&
+                this.time.now >= this.resumeGraceUntil
+            ) {
                 this.tryPopBalloon(pointer.x, pointer.y);
             }
         });
+        this.escKey =
+            this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.ESC) ||
+            null;
 
         // Safety timer
         const calibration = getCalibration();
         const protocol = getProtocol(calibration.age_group || '8-12');
         this.safetyTimer = createSafetyTimer({
             onWarning: () =>
-                EventBus.emit('safety-timer-warning', { type: 'warning' }),
-            onBreak: () =>
-                EventBus.emit('safety-timer-warning', { type: 'break' }),
+                EventBus.emit('safety-timer-warning', {
+                    type: 'warning',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                }),
+            onBreak: () => {
+                if (!this.isPaused) {
+                    this.isPaused = true;
+                    this.safetyTimer?.pause();
+                    this.balloons?.forEach((b) => b.tweenY.pause());
+                }
+                EventBus.emit('safety-timer-warning', {
+                    type: 'break',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                });
+            },
             protocol,
+            initialElapsedMs: this.settings.sessionElapsedMs ?? 0,
         });
 
         this.isPaused = false;
@@ -177,13 +216,18 @@ export default class BalloonPopGameScene extends DichopticScene {
 
         // Tab blur → auto-pause (store reference for cleanup)
         this.blurHandler = () => {
-            if (!this.isPaused) this.togglePause();
+            if (!this.isPaused && !this.countdownActive && !this.gameEnded) {
+                this.togglePause();
+            }
         };
         this.game.events.on('blur', this.blurHandler);
 
         // Pause gameplay until countdown finishes, then spawn first balloon
         this.isPaused = true;
+        this.countdownActive = true;
         GameVFX.countdown(this, ccx, ccy, () => {
+            this.countdownActive = false;
+            if (!this.scene.isActive()) return;
             this.isPaused = false;
             this.input.setDefaultCursor('none');
             this.safetyTimer.start();
@@ -222,11 +266,6 @@ export default class BalloonPopGameScene extends DichopticScene {
     }
 
     spawnBalloon() {
-        // ESC to toggle pause
-        if (this.escKey && Phaser.Input.Keyboard.JustDown(this.escKey)) {
-            this.togglePause();
-            return;
-        }
         if (this.isPaused) return;
         if (this.balloons.length >= MAX_BALLOONS) return;
 
@@ -252,7 +291,7 @@ export default class BalloonPopGameScene extends DichopticScene {
         // Attach pulse — slight breathing effect
         GameVisuals.pulse(this, circle, 0.92, 1.08, 900 + Math.random() * 400);
 
-        // Balloon string (gray, both eyes)
+        // Balloon string (strictly amblyopic eye — closes binocular leak)
         const string = this.add
             .line(
                 0,
@@ -261,20 +300,20 @@ export default class BalloonPopGameScene extends DichopticScene {
                 by + BALLOON_RADIUS,
                 bx,
                 by + BALLOON_RADIUS + 18,
-                COLORS.GRAY,
-                0.6,
+                this.balloonColor,
+                0.7,
             )
             .setLineWidth(1);
 
-        // Life timer bar (gray, both eyes)
+        // Life timer bar (strictly amblyopic eye — closes binocular leak)
         const barW = BALLOON_RADIUS * 2;
         const barBg = this.add.rectangle(
             bx,
             by + BALLOON_RADIUS + 6,
             barW,
             4,
-            COLORS.GRAY,
-            0.3,
+            this.balloonColor,
+            0.25,
         );
         const barFill = this.add
             .rectangle(
@@ -282,8 +321,8 @@ export default class BalloonPopGameScene extends DichopticScene {
                 by + BALLOON_RADIUS + 6,
                 barW,
                 4,
-                COLORS.GRAY,
-                0.7,
+                this.balloonColor,
+                0.85,
             )
             .setOrigin(0, 0.5);
 
@@ -352,6 +391,9 @@ export default class BalloonPopGameScene extends DichopticScene {
                 // the strong-eye marker (fusion required to identify it).
                 if (isValidHit(b.hasMarker, dist, hitRadius)) {
                     this.popBalloon(i);
+                } else {
+                    SynthSounds.miss();
+                    this.recordDichopticTrial(false);
                 }
                 return;
             }
@@ -379,6 +421,7 @@ export default class BalloonPopGameScene extends DichopticScene {
         this.ensureMarkedTarget();
 
         this.popped++;
+        this.totalPopped++;
         if (this.hud)
             this.hud.scoreText.setText(`★ ${this.popped}/${WIN_COUNT}`);
 
@@ -388,7 +431,9 @@ export default class BalloonPopGameScene extends DichopticScene {
         }
 
         // Spawn a replacement soon
+        this.pendingSpawns++;
         this.time.delayedCall(300, () => {
+            this.pendingSpawns = Math.max(0, this.pendingSpawns - 1);
             if (!this.isPaused) this.spawnBalloon();
         });
     }
@@ -409,7 +454,9 @@ export default class BalloonPopGameScene extends DichopticScene {
         this.recordDichopticTrial(false);
         this.ensureMarkedTarget();
 
+        this.pendingSpawns++;
         this.time.delayedCall(200, () => {
+            this.pendingSpawns = Math.max(0, this.pendingSpawns - 1);
             if (!this.isPaused) this.spawnBalloon();
         });
     }
@@ -418,16 +465,26 @@ export default class BalloonPopGameScene extends DichopticScene {
         EventBus.removeListener('start-balloonpop-game', this.startGameHandler);
         EventBus.removeListener('safety-finish', this.safetyFinishHandler);
         EventBus.removeListener('safety-extend', this.safetyExtendHandler);
+        EventBus.removeListener('toggle-pause', this.reactPauseHandler);
         if (this.safetyTimer) this.safetyTimer.stop();
         if (this.blurHandler) this.game.events.off('blur', this.blurHandler);
         this.input.setDefaultCursor('default');
     }
 
     update(_time, _delta) {
+        if (
+            this.escKey &&
+            Phaser.Input.Keyboard.JustDown(this.escKey) &&
+            !this.countdownActive
+        ) {
+            this.togglePause();
+            return;
+        }
         if (this.isPaused) return;
         if (!this.safetyTimer) return;
 
         const now = this.safetyTimer.getElapsedMs();
+        this.emitTimerTick(now);
 
         // Check balloon lifespans and update life bars
         for (let i = this.balloons.length - 1; i >= 0; i--) {
@@ -446,8 +503,8 @@ export default class BalloonPopGameScene extends DichopticScene {
             }
         }
 
-        // Fix: refill up to MAX_BALLOONS (not just < 1)
-        if (this.balloons.length < MAX_BALLOONS) {
+        // Refill up to MAX_BALLOONS respecting pending delayed spawns
+        if (this.balloons.length + this.pendingSpawns < MAX_BALLOONS) {
             this.spawnBalloon();
         }
 
@@ -462,7 +519,6 @@ export default class BalloonPopGameScene extends DichopticScene {
         }
     }
 
-
     togglePause() {
         this.isPaused = !this.isPaused;
         if (this.isPaused) {
@@ -472,6 +528,7 @@ export default class BalloonPopGameScene extends DichopticScene {
             this.input.setDefaultCursor('default');
             this.showPauseMenu();
         } else {
+            this.resumeGraceUntil = this.time.now + 80;
             this.safetyTimer.resume();
             this.balloons.forEach((b) => b.tweenY.resume());
             this.input.setDefaultCursor('none');
@@ -488,18 +545,21 @@ export default class BalloonPopGameScene extends DichopticScene {
 
         const bg = this.add
             .rectangle(cx, cy, 300, 200, COLORS.BLACK, 0.85)
-            .setStrokeStyle(2, COLORS.GRAY);
+            .setStrokeStyle(2, COLORS.GRAY)
+            .setDepth(1000);
         const title = this.add
             .text(cx, cy - 50, t('game.pause'), {
                 fontSize: '24px',
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1001);
 
         const resumeBtn = this.add
             .rectangle(cx, cy + 10, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const resumeText = this.add
             .text(cx, cy + 10, t('game.resume'), {
@@ -507,12 +567,14 @@ export default class BalloonPopGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1002);
         resumeBtn.on('pointerup', () => this.togglePause());
 
         const quitBtn = this.add
             .rectangle(cx, cy + 60, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const quitText = this.add
             .text(cx, cy + 60, t('game.quit'), {
@@ -520,7 +582,8 @@ export default class BalloonPopGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1002);
         quitBtn.on('pointerup', () => this.endGame(false));
 
         this.pauseOverlay = [
@@ -536,6 +599,7 @@ export default class BalloonPopGameScene extends DichopticScene {
     nextLevel() {
         this.level++;
         this.isPaused = true;
+        this.safetyTimer.pause();
         // Pause oscillation tweens
         this.balloons.forEach((b) => b.tweenY.pause());
 
@@ -565,6 +629,7 @@ export default class BalloonPopGameScene extends DichopticScene {
             onComplete: () => {
                 levelText.destroy();
                 this.isPaused = false;
+                this.safetyTimer.resume();
                 this.balloons.forEach((b) => b.tweenY.resume());
                 this.resetForNextLevel();
             },
@@ -592,11 +657,13 @@ export default class BalloonPopGameScene extends DichopticScene {
             game: 'balloonpop',
             timestamp: new Date().toISOString(),
             duration_s: Math.round(this.safetyTimer.getElapsedMs() / 1000),
-            caught: this.popped,
+            caught: this.totalPopped,
             total_spawned: this.totalBalloons,
             hit_rate:
                 this.totalBalloons > 0
-                    ? Math.round((this.popped / this.totalBalloons) * 100) / 100
+                    ? Math.round(
+                          (this.totalPopped / this.totalBalloons) * 100,
+                      ) / 100
                     : 0,
             contrast_left: this.settings.contrastLeft,
             contrast_right: this.settings.contrastRight,

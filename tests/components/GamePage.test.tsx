@@ -17,6 +17,8 @@ vi.mock('../../src/game/TypedEventBus', () => ({
 
 vi.mock('../../src/modules/sessionCache', () => ({
     addCachedSession: vi.fn(),
+    getCachedSessions: vi.fn(() => []),
+    updateLastSessionWellness: vi.fn(),
 }));
 
 import { GamePage } from '../../src/pages/GamePage';

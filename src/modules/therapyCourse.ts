@@ -1,6 +1,5 @@
+import { STORAGE_KEYS } from './constants';
 import { type AgeGroup, getProtocol } from './therapyProtocol';
-
-const STORAGE_KEY = 'vt_active_course';
 
 export interface TherapyCourse {
     readonly id: string;
@@ -15,16 +14,34 @@ function generateId(): string {
     return Date.now().toString(36) + Math.random().toString(36).slice(2);
 }
 
-export function getActiveCourse(): TherapyCourse | null {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-
+function readCourse(): TherapyCourse | null {
     try {
-        const course: TherapyCourse = JSON.parse(raw);
-        return course.status === 'active' ? course : null;
+        const raw = localStorage.getItem(STORAGE_KEYS.ACTIVE_COURSE);
+        if (!raw) return null;
+        return JSON.parse(raw) as TherapyCourse;
     } catch {
         return null;
     }
+}
+
+function writeCourse(course: TherapyCourse): void {
+    try {
+        localStorage.setItem(
+            STORAGE_KEYS.ACTIVE_COURSE,
+            JSON.stringify(course),
+        );
+    } catch {
+        console.warn('Failed to write active therapy course to localStorage');
+    }
+}
+
+export function getLatestCourse(): TherapyCourse | null {
+    return readCourse();
+}
+
+export function getActiveCourse(): TherapyCourse | null {
+    const course = readCourse();
+    return course?.status === 'active' ? course : null;
 }
 
 export function startCourse(
@@ -41,7 +58,7 @@ export function startCourse(
         status: 'active',
     };
 
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(course));
+    writeCourse(course);
     return course;
 }
 
@@ -50,7 +67,7 @@ export function completeCourse(): TherapyCourse | null {
     if (!course) return null;
 
     const completed: TherapyCourse = { ...course, status: 'completed' };
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(completed));
+    writeCourse(completed);
     return completed;
 }
 
@@ -59,7 +76,7 @@ export function pauseCourse(): TherapyCourse | null {
     if (!course) return null;
 
     const paused: TherapyCourse = { ...course, status: 'paused' };
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(paused));
+    writeCourse(paused);
     return paused;
 }
 

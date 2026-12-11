@@ -77,15 +77,32 @@ export default class InvadersGameScene extends DichopticScene {
         this.safetyExtendHandler = () => {
             if (this.safetyTimer?.canExtend()) {
                 this.safetyTimer.extend();
+                this.safetyTimer.resume();
                 this.isPaused = false;
+                if (this.pauseOverlay) {
+                    this.pauseOverlay.forEach((el) => el.destroy());
+                    this.pauseOverlay = null;
+                }
+            }
+        };
+        this.reactPauseHandler = (data) => {
+            if (
+                data?.source === 'react' &&
+                this.safetyTimer &&
+                !this.countdownActive &&
+                !this.gameOver &&
+                !this.gameEnded
+            ) {
+                this.togglePause();
             }
         };
 
         EventBus.on('start-invaders-game', this.startGameHandler);
         EventBus.on('safety-finish', this.safetyFinishHandler);
         EventBus.on('safety-extend', this.safetyExtendHandler);
+        EventBus.on('toggle-pause', this.reactPauseHandler);
 
-        this.events.on('shutdown', this.shutdown, this);
+        this.registerLifecycleCleanup(() => this.shutdown());
 
         EventBus.emit('current-scene-ready', this);
     }
@@ -114,9 +131,13 @@ export default class InvadersGameScene extends DichopticScene {
         this.level = 1;
         this.lives = MAX_LIVES;
         this.enemiesDestroyed = 0;
+        this.totalEnemiesDestroyed = 0;
+        this.totalAliensSpawned = TOTAL_ALIENS;
         this.isPaused = true; // freeze during countdown
+        this.countdownActive = true;
         this.gameEnded = false;
         this.pauseOverlay = null;
+        this.resumeGraceUntil = 0;
         this.lastPlayerFireMs = -FIRE_COOLDOWN_MS;
         this.alienDirection = 1; // 1 = right, -1 = left
         this.alienStepInterval =
@@ -174,7 +195,7 @@ export default class InvadersGameScene extends DichopticScene {
                 shipW,
                 shipH,
                 this.platformColor,
-                this.platformAlpha,
+                1,
             );
         }
         // Ship alpha is owned by updateFellowEyeAlpha / setShipBlinkAlpha so
@@ -195,7 +216,7 @@ export default class InvadersGameScene extends DichopticScene {
                 const spriteKey =
                     ALIEN_SPRITE_KEYS[row % ALIEN_SPRITE_KEYS.length];
 
-                let alienSprite;
+                let alienSprite = null;
                 if (this.textures.exists(spriteKey)) {
                     alienSprite = this.add.image(ax, ay, spriteKey);
                     alienSprite.setTint(this.alienColor);
@@ -286,7 +307,18 @@ export default class InvadersGameScene extends DichopticScene {
             this.lastPointerX = pointer.x;
         });
         this.input.on('pointerup', () => {
-            if (!this.isPaused) this.firePlayerBullet();
+            const touchConsumedRecently =
+                this.time.now - (this._touchConsumedAt ?? -1000) < 100;
+            if (
+                !this.isPaused &&
+                !this.countdownActive &&
+                !this.gameOver &&
+                !this.gameEnded &&
+                !touchConsumedRecently &&
+                this.time.now >= this.resumeGraceUntil
+            ) {
+                this.firePlayerBullet();
+            }
         });
 
         // Touch controls (tablet support — only shown when touch device detected)
@@ -303,15 +335,34 @@ export default class InvadersGameScene extends DichopticScene {
         const protocol = getProtocol(calibration.age_group || '8-12');
         this.safetyTimer = createSafetyTimer({
             onWarning: () =>
-                EventBus.emit('safety-timer-warning', { type: 'warning' }),
-            onBreak: () =>
-                EventBus.emit('safety-timer-warning', { type: 'break' }),
+                EventBus.emit('safety-timer-warning', {
+                    type: 'warning',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                }),
+            onBreak: () => {
+                if (!this.isPaused) {
+                    this.isPaused = true;
+                    this.safetyTimer?.pause();
+                }
+                EventBus.emit('safety-timer-warning', {
+                    type: 'break',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                });
+            },
             protocol,
+            initialElapsedMs: this.settings.sessionElapsedMs ?? 0,
         });
 
         // Tab blur → auto-pause (named handler for cleanup)
         this.blurHandler = () => {
-            if (!this.isPaused) this.togglePause();
+            if (
+                !this.isPaused &&
+                !this.countdownActive &&
+                !this.gameOver &&
+                !this.gameEnded
+            ) {
+                this.togglePause();
+            }
         };
         this.game.events.on('blur', this.blurHandler);
 
@@ -319,6 +370,8 @@ export default class InvadersGameScene extends DichopticScene {
         const cx = this.field.x + this.field.w / 2;
         const cy = this.field.y + this.field.h / 2;
         GameVFX.countdown(this, cx, cy, () => {
+            this.countdownActive = false;
+            if (!this.scene.isActive() || this.gameEnded) return;
             this.isPaused = false;
             this.input.setDefaultCursor('none');
             this.safetyTimer.start();
@@ -329,6 +382,7 @@ export default class InvadersGameScene extends DichopticScene {
         EventBus.removeListener('start-invaders-game', this.startGameHandler);
         EventBus.removeListener('safety-finish', this.safetyFinishHandler);
         EventBus.removeListener('safety-extend', this.safetyExtendHandler);
+        EventBus.removeListener('toggle-pause', this.reactPauseHandler);
         if (this.safetyTimer) this.safetyTimer.stop();
         if (this.blurHandler) this.game.events.off('blur', this.blurHandler);
         if (this.blinkTimer) {
@@ -339,7 +393,13 @@ export default class InvadersGameScene extends DichopticScene {
     }
 
     update(time, delta) {
-        if (this.escKey && Phaser.Input.Keyboard.JustDown(this.escKey)) {
+        if (
+            this.escKey &&
+            Phaser.Input.Keyboard.JustDown(this.escKey) &&
+            !this.countdownActive &&
+            !this.gameOver &&
+            !this.gameEnded
+        ) {
             this.togglePause();
             return;
         }
@@ -361,12 +421,14 @@ export default class InvadersGameScene extends DichopticScene {
             );
         }
         this.pointerDragDX = 0;
+        const shipW = this.ship.displayWidth ?? this.ship.width;
+        const shipH = this.ship.displayHeight ?? this.ship.height;
         const nextControl = stepControl(
             { x: this.ship.x, vx: this.shipVX },
             commandVx,
             {
-                minX: this.field.x + this.ship.width / 2,
-                maxX: this.field.x + this.field.w - this.ship.width / 2,
+                minX: this.field.x + shipW / 2,
+                maxX: this.field.x + this.field.w - shipW / 2,
                 smoothing: PLATFORM_CONTROL_SMOOTHING,
                 maxSpeed: PLATFORM_KEYBOARD_SPEED,
             },
@@ -454,8 +516,8 @@ export default class InvadersGameScene extends DichopticScene {
                     this.ship,
                     BULLET_W,
                     BULLET_H,
-                    this.ship.width,
-                    this.ship.height,
+                    shipW,
+                    shipH,
                 )
             ) {
                 b.destroy();
@@ -479,14 +541,18 @@ export default class InvadersGameScene extends DichopticScene {
         }
 
         // HUD update
-        if (this.safetyTimer && this.hud) {
-            GameVisuals.updateHUD(
-                this.hud,
-                this.level,
-                this.safetyTimer.getElapsedMs(),
-                `★ ${this.enemiesDestroyed}/${TOTAL_ALIENS}`,
-                this.lives,
-            );
+        if (this.safetyTimer) {
+            const elapsed = this.safetyTimer.getElapsedMs();
+            this.emitTimerTick(elapsed);
+            if (this.hud) {
+                GameVisuals.updateHUD(
+                    this.hud,
+                    this.level,
+                    elapsed,
+                    `★ ${this.enemiesDestroyed}/${TOTAL_ALIENS}`,
+                    this.lives,
+                );
+            }
         }
     }
 
@@ -553,10 +619,12 @@ export default class InvadersGameScene extends DichopticScene {
             }
         }
 
-        // Accelerate slightly as aliens are destroyed
+        // Accelerate slightly as aliens are destroyed while preserving level speedup
         const remaining = liveAliens.length;
         const fraction = remaining / TOTAL_ALIENS;
-        const baseInterval = ALIEN_STEP_INTERVALS[this.settings.speed] || 1000;
+        const baseInterval =
+            (ALIEN_STEP_INTERVALS[this.settings.speed] || 1000) *
+            0.85 ** (this.level - 1);
         this.alienStepInterval = Math.max(
             150,
             baseInterval * Math.max(0.3, fraction),
@@ -571,11 +639,12 @@ export default class InvadersGameScene extends DichopticScene {
 
         SynthSounds.launch();
 
-        let bullet;
+        const shipH = this.ship.displayHeight ?? this.ship.height;
+        let bullet = null;
         if (this.textures.exists('laser')) {
             bullet = this.add.image(
                 this.ship.x,
-                this.ship.y - this.ship.height / 2 - BULLET_H / 2,
+                this.ship.y - shipH / 2 - BULLET_H / 2,
                 'laser',
             );
             bullet.setTint(this.platformColor);
@@ -586,7 +655,7 @@ export default class InvadersGameScene extends DichopticScene {
             bullet = this.add
                 .rectangle(
                     this.ship.x,
-                    this.ship.y - this.ship.height / 2 - BULLET_H / 2,
+                    this.ship.y - shipH / 2 - BULLET_H / 2,
                     BULLET_W,
                     BULLET_H,
                     this.platformColor,
@@ -631,7 +700,7 @@ export default class InvadersGameScene extends DichopticScene {
         const shooters = Object.values(byColumn);
         const shooter = shooters[Math.floor(Math.random() * shooters.length)];
 
-        let bullet;
+        let bullet = null;
         const laserKey = this.textures.exists('laser-red')
             ? 'laser-red'
             : this.textures.exists('laser')
@@ -694,6 +763,7 @@ export default class InvadersGameScene extends DichopticScene {
             notchR: null,
         };
         this.enemiesDestroyed++;
+        this.totalEnemiesDestroyed++;
         if (this.hud)
             this.hud.scoreText.setText(
                 `★ ${this.enemiesDestroyed}/${TOTAL_ALIENS}`,
@@ -768,6 +838,7 @@ export default class InvadersGameScene extends DichopticScene {
             this.input.setDefaultCursor('default');
             this.showPauseMenu();
         } else {
+            this.resumeGraceUntil = this.time.now + 80;
             this.safetyTimer.resume();
             this.input.setDefaultCursor('none');
             if (this.pauseOverlay) {
@@ -783,18 +854,22 @@ export default class InvadersGameScene extends DichopticScene {
 
         const bg = this.add
             .rectangle(cx, cy, 300, 200, COLORS.BLACK, 0.85)
-            .setStrokeStyle(2, COLORS.GRAY);
+            .setStrokeStyle(2, COLORS.GRAY)
+            .setDepth(1000)
+            .setInteractive();
         const title = this.add
             .text(cx, cy - 50, t('game.pause'), {
                 fontSize: '24px',
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1001);
 
         const resumeBtn = this.add
             .rectangle(cx, cy + 10, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const resumeText = this.add
             .text(cx, cy + 10, t('game.resume'), {
@@ -802,12 +877,17 @@ export default class InvadersGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
-        resumeBtn.on('pointerup', () => this.togglePause());
+            .setOrigin(0.5)
+            .setDepth(1002);
+        resumeBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.togglePause();
+        });
 
         const quitBtn = this.add
             .rectangle(cx, cy + 60, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const quitText = this.add
             .text(cx, cy + 60, t('game.quit'), {
@@ -815,8 +895,12 @@ export default class InvadersGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
-        quitBtn.on('pointerup', () => this.endGame(false));
+            .setOrigin(0.5)
+            .setDepth(1002);
+        quitBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.endGame(false);
+        });
 
         this.pauseOverlay = [
             bg,
@@ -954,13 +1038,18 @@ export default class InvadersGameScene extends DichopticScene {
         }
 
         this.enemiesDestroyed = 0;
+        this.totalAliensSpawned += TOTAL_ALIENS;
         if (this.hud)
             this.hud.scoreText.setText(
                 `★ ${this.enemiesDestroyed}/${TOTAL_ALIENS}`,
             );
 
         // Faster march interval
-        this.alienStepInterval = Math.max(150, this.alienStepInterval * 0.85);
+        this.alienStepInterval = Math.max(
+            150,
+            (ALIEN_STEP_INTERVALS[this.settings.speed] || 1000) *
+                0.85 ** (this.level - 1),
+        );
         this.alienDirection = 1;
         this.lastAlienStepMs = 0;
 
@@ -980,20 +1069,25 @@ export default class InvadersGameScene extends DichopticScene {
         this.gameEnded = true;
         this.gameOver = true;
 
-        this.safetyTimer.stop();
+        this.safetyTimer?.stop();
         if (!won) SynthSounds.gameOver();
 
         const stats = this.getDichopticStats();
         const result = {
             game: 'invaders',
             timestamp: new Date().toISOString(),
-            duration_s: Math.round(this.safetyTimer.getElapsedMs() / 1000),
-            caught: this.enemiesDestroyed,
-            total_spawned: TOTAL_ALIENS,
+            duration_s: Math.round(
+                (this.safetyTimer?.getElapsedMs() ?? 0) / 1000,
+            ),
+            caught: this.totalEnemiesDestroyed,
+            total_spawned: this.totalAliensSpawned,
             hit_rate:
-                TOTAL_ALIENS > 0
-                    ? Math.round((this.enemiesDestroyed / TOTAL_ALIENS) * 100) /
-                      100
+                this.totalAliensSpawned > 0
+                    ? Math.round(
+                          (this.totalEnemiesDestroyed /
+                              this.totalAliensSpawned) *
+                              100,
+                      ) / 100
                     : 0,
             contrast_left: this.settings.contrastLeft,
             contrast_right: this.settings.contrastRight,

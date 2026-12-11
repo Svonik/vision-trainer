@@ -1,7 +1,7 @@
 import { motion } from 'framer-motion';
 import { useLocation, useNavigate } from 'react-router';
 import { t } from '../modules/i18n';
-import { NAV_ITEMS, isRouteActive } from './navConfig';
+import { isRouteActive, NAV_ITEMS } from './navConfig';
 
 export function TabBar() {
     const location = useLocation();

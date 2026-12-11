@@ -7,6 +7,11 @@ export function toLocalDateString(date: Date = new Date()): string {
     return `${y}-${m}-${d}`;
 }
 
+export function parseLocalDate(ymd: string): Date {
+    const [y, m, d] = ymd.slice(0, 10).split('-').map(Number);
+    return new Date(y, m - 1, d);
+}
+
 export interface WeeklySchedule {
     readonly weekStart: string;
     readonly targetDaysPerWeek: number;
@@ -26,11 +31,15 @@ function getMonday(date: Date): string {
 function computeStreak(sortedDays: readonly string[]): number {
     if (sortedDays.length === 0) return 0;
     const today = toLocalDateString();
-    if (sortedDays[sortedDays.length - 1] !== today) return 0;
+    const yesterdayDate = new Date();
+    yesterdayDate.setDate(yesterdayDate.getDate() - 1);
+    const yesterday = toLocalDateString(yesterdayDate);
+    const latest = sortedDays[sortedDays.length - 1];
+    if (latest !== today && latest !== yesterday) return 0;
     let streak = 1;
     for (let i = sortedDays.length - 2; i >= 0; i--) {
-        const curr = new Date(sortedDays[i + 1]);
-        const prev = new Date(sortedDays[i]);
+        const curr = parseLocalDate(sortedDays[i + 1]);
+        const prev = parseLocalDate(sortedDays[i]);
         const diff = (curr.getTime() - prev.getTime()) / (1000 * 60 * 60 * 24);
         if (Math.round(diff) === 1) {
             streak++;
@@ -66,13 +75,13 @@ export function computeWeeklySchedule(
     ].sort();
 
     const weekStart = getMonday(new Date());
-    const weekEndDate = new Date(weekStart);
+    const weekEndDate = parseLocalDate(weekStart);
     weekEndDate.setDate(weekEndDate.getDate() + 7);
     const weekEnd = toLocalDateString(weekEndDate);
 
     const completedDays = allDays.filter((d) => d >= weekStart && d < weekEnd);
     const courseStartDate = allDays[0];
-    const firstDate = new Date(courseStartDate);
+    const firstDate = parseLocalDate(courseStartDate);
     const now = new Date();
     const totalWeeks = Math.max(
         1,
@@ -107,7 +116,7 @@ export function getDayStatus(
 ): 'completed' | 'rest' | 'pending' | 'missed' {
     const dayStr = date.slice(0, 10);
     if (schedule.completedDays.includes(dayStr)) return 'completed';
-    const dayOfWeek = new Date(dayStr).getDay();
+    const dayOfWeek = parseLocalDate(dayStr).getDay();
     if (dayOfWeek === 0 || dayOfWeek === 6) return 'rest';
     const today = toLocalDateString();
     if (dayStr < today) return 'missed';

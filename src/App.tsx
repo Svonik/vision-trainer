@@ -1,5 +1,5 @@
 import { AnimatePresence } from 'framer-motion';
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { HashRouter, Navigate, Route, Routes, useLocation } from 'react-router';
 import { Toaster, toast } from 'sonner';
 import { Layout } from './components/Layout';
@@ -118,7 +118,13 @@ function InnerRoutes() {
                     />
                     <Route
                         path="/games/:gameId/stats"
-                        element={<StatsPage />}
+                        element={
+                            <DisclaimerGuard>
+                                <CalibrationGuard>
+                                    <StatsPage />
+                                </CalibrationGuard>
+                            </DisclaimerGuard>
+                        }
                     />
                     <Route
                         path="/training/settings"
@@ -160,6 +166,7 @@ function InnerRoutes() {
                             </DisclaimerGuard>
                         }
                     />
+                    <Route path="*" element={<Navigate to="/" replace />} />
                 </Routes>
             </PageTransition>
         </AnimatePresence>
@@ -167,8 +174,6 @@ function InnerRoutes() {
 }
 
 function App() {
-    const [_onboarded] = useState(() => isOnboardingComplete());
-
     useEffect(() => {
         if (!isStorageAvailable()) {
             toast.warning(t('storage.unavailable'), { duration: Infinity });

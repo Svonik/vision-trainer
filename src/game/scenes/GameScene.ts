@@ -6,7 +6,10 @@ import {
     PLATFORM_KEYBOARD_SPEED,
     SPEEDS,
 } from '../../modules/constants';
-import { createGameSettings, createSessionResult } from '../../modules/gameState';
+import {
+    createGameSettings,
+    createSessionResult,
+} from '../../modules/gameState';
 import { t } from '../../modules/i18n';
 import { createSafetyTimer } from '../../modules/safetyTimer';
 import { getCalibration } from '../../modules/storage';
@@ -34,13 +37,21 @@ export default class GameScene extends DichopticScene {
         this.safetyExtendHandler = () => {
             if (this.safetyTimer?.canExtend()) {
                 this.safetyTimer.extend();
+                this.safetyTimer.resume();
                 this.isPaused = false;
                 this.physics.resume();
                 if (this.spawnTimer) this.spawnTimer.paused = false;
+                if (this.pauseOverlay) {
+                    this.pauseOverlay.forEach((el) => el.destroy());
+                    this.pauseOverlay = null;
+                }
             }
         };
 
         this.handleTogglePause = (payload) => {
+            if (!this.safetyTimer || this.countdownActive || this.gameEnded) {
+                return;
+            }
             if (payload?.source === 'react') {
                 // React manages pause UI — don't show Phaser overlay
                 this.isPaused = !this.isPaused;
@@ -54,6 +65,10 @@ export default class GameScene extends DichopticScene {
                     if (this.spawnTimer) this.spawnTimer.paused = false;
                     this.safetyTimer.resume();
                     this.input.setDefaultCursor('none');
+                    if (this.pauseOverlay) {
+                        this.pauseOverlay.forEach((el) => el.destroy());
+                        this.pauseOverlay = null;
+                    }
                 }
             } else {
                 this.togglePause();
@@ -69,7 +84,7 @@ export default class GameScene extends DichopticScene {
         EventBus.on('toggle-pause', this.handleTogglePause);
 
         // Register shutdown cleanup
-        this.events.on('shutdown', this.shutdown, this);
+        this.registerLifecycleCleanup(() => this.shutdown());
 
         // Signal to React that the scene is ready
         EventBus.emit('current-scene-ready', this);
@@ -145,6 +160,8 @@ export default class GameScene extends DichopticScene {
         // Score
         this.caught = 0;
         this.totalSpawned = 0;
+        this.totalCaught = 0;
+        this.totalTargetsSpawned = 0;
         this.consecutiveHits = 0;
         this.consecutiveMisses = 0;
 
@@ -194,23 +211,24 @@ export default class GameScene extends DichopticScene {
         const protocol = getProtocol(calibration.age_group || '8-12');
         this.safetyTimer = createSafetyTimer({
             onWarning: () =>
-                EventBus.emit('safety-timer-warning', { type: 'warning' }),
-            onBreak: () =>
-                EventBus.emit('safety-timer-warning', { type: 'break' }),
-            protocol,
-        });
-
-        this.time.addEvent({
-            delay: 1000,
-            callback: () => {
-                if (this.safetyTimer) {
-                    EventBus.emit(
-                        'timer-tick',
-                        this.safetyTimer.getElapsedMs(),
-                    );
+                EventBus.emit('safety-timer-warning', {
+                    type: 'warning',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                }),
+            onBreak: () => {
+                if (!this.isPaused) {
+                    this.isPaused = true;
+                    this.physics.pause();
+                    if (this.spawnTimer) this.spawnTimer.paused = true;
+                    this.safetyTimer?.pause();
                 }
+                EventBus.emit('safety-timer-warning', {
+                    type: 'break',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                });
             },
-            loop: true,
+            protocol,
+            initialElapsedMs: this.settings.sessionElapsedMs ?? 0,
         });
 
         // Level
@@ -218,12 +236,15 @@ export default class GameScene extends DichopticScene {
 
         // Pause state
         this.isPaused = true; // freeze during countdown
+        this.countdownActive = true;
         this.pauseOverlay = null;
         this.gameEnded = false;
 
         // Tab blur → auto-pause (named handler for cleanup)
         this.blurHandler = () => {
-            if (!this.isPaused) this.togglePause();
+            if (!this.isPaused && !this.countdownActive && !this.gameEnded) {
+                this.togglePause();
+            }
         };
         this.game.events.on('blur', this.blurHandler);
 
@@ -231,6 +252,8 @@ export default class GameScene extends DichopticScene {
         const cx = this.field.x + this.field.w / 2;
         const cy = this.field.y + this.field.h / 2;
         GameVFX.countdown(this, cx, cy, () => {
+            this.countdownActive = false;
+            if (!this.scene.isActive() || this.gameEnded) return;
             this.isPaused = false;
             this.input.setDefaultCursor('none');
 
@@ -257,13 +280,22 @@ export default class GameScene extends DichopticScene {
         EventBus.removeListener('safety-extend', this.safetyExtendHandler);
         EventBus.removeListener('toggle-pause', this.handleTogglePause);
         if (this.safetyTimer) this.safetyTimer.stop();
+        if (this.spawnTimer) {
+            this.spawnTimer.remove();
+            this.spawnTimer = null;
+        }
         if (this.blurHandler) this.game.events.off('blur', this.blurHandler);
         this.input.setDefaultCursor('default');
     }
 
     update(_time, delta) {
         // ESC to toggle pause
-        if (this.escKey && Phaser.Input.Keyboard.JustDown(this.escKey)) {
+        if (
+            this.escKey &&
+            Phaser.Input.Keyboard.JustDown(this.escKey) &&
+            !this.countdownActive &&
+            !this.gameEnded
+        ) {
             this.togglePause();
             return;
         }
@@ -303,23 +335,22 @@ export default class GameScene extends DichopticScene {
         });
 
         // Update HUD
-        if (this.safetyTimer && this.hud) {
-            GameVisuals.updateHUD(
-                this.hud,
-                this.level,
-                this.safetyTimer.getElapsedMs(),
-                `★ ${this.caught}/${GAME.TARGET_CATCHES}`,
-            );
+        if (this.safetyTimer) {
+            const elapsed = this.safetyTimer.getElapsedMs();
+            this.emitTimerTick(elapsed);
+            if (this.hud) {
+                GameVisuals.updateHUD(
+                    this.hud,
+                    this.level,
+                    elapsed,
+                    `★ ${this.caught}/${GAME.TARGET_CATCHES}`,
+                );
+            }
         }
     }
 
     spawnTarget() {
-        // ESC to toggle pause
-        if (this.escKey && Phaser.Input.Keyboard.JustDown(this.escKey)) {
-            this.togglePause();
-            return;
-        }
-        if (this.isPaused) return;
+        if (this.isPaused || this.gameEnded) return;
         if (this.targets.countActive() >= GAME.MAX_OBJECTS) return;
 
         const objDiameter = this.field.w * GAME.OBJECT_DIAMETER_RATIO;
@@ -327,7 +358,7 @@ export default class GameScene extends DichopticScene {
         const maxX = this.field.x + this.field.w * GAME.SPAWN_X_MAX_RATIO;
         const minSpacing = this.field.w * GAME.MIN_OBJECT_SPACING_RATIO;
 
-        let x;
+        let x = 0;
         let attempts = 0;
         do {
             x = Phaser.Math.Between(minX, maxX);
@@ -370,6 +401,7 @@ export default class GameScene extends DichopticScene {
         // Set velocity AFTER adding to group (group.add resets velocity)
         target.body.setVelocityY(this.fallSpeed);
         this.totalSpawned++;
+        this.totalTargetsSpawned++;
     }
 
     onCatch(platform, target) {
@@ -392,6 +424,7 @@ export default class GameScene extends DichopticScene {
         }
         target.destroy();
         this.caught++;
+        this.totalCaught++;
         this.consecutiveHits++;
         if (this.hud)
             this.hud.scoreText.setText(
@@ -461,18 +494,22 @@ export default class GameScene extends DichopticScene {
 
         const bg = this.add
             .rectangle(cx, cy, 300, 200, COLORS.BLACK, 0.85)
-            .setStrokeStyle(2, COLORS.GRAY);
+            .setStrokeStyle(2, COLORS.GRAY)
+            .setDepth(1000)
+            .setInteractive();
         const title = this.add
             .text(cx, cy - 50, t('game.pause'), {
                 fontSize: '24px',
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1001);
 
         const resumeBtn = this.add
             .rectangle(cx, cy + 10, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const resumeText = this.add
             .text(cx, cy + 10, t('game.resume'), {
@@ -480,12 +517,17 @@ export default class GameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
-        resumeBtn.on('pointerup', () => this.togglePause());
+            .setOrigin(0.5)
+            .setDepth(1002);
+        resumeBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.togglePause();
+        });
 
         const quitBtn = this.add
             .rectangle(cx, cy + 60, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const quitText = this.add
             .text(cx, cy + 60, t('game.quit'), {
@@ -493,8 +535,12 @@ export default class GameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
-        quitBtn.on('pointerup', () => this.endGame());
+            .setOrigin(0.5)
+            .setDepth(1002);
+        quitBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.endGame();
+        });
 
         this.pauseOverlay = [
             bg,
@@ -509,6 +555,8 @@ export default class GameScene extends DichopticScene {
     nextLevel() {
         this.level++;
         this.isPaused = true;
+        this.physics.pause();
+        if (this.spawnTimer) this.spawnTimer.paused = true;
 
         const cx = this.field.x + this.field.w / 2;
         const cy = this.field.y + this.field.h / 2;
@@ -535,6 +583,8 @@ export default class GameScene extends DichopticScene {
             hold: 1500,
             onComplete: () => {
                 levelText.destroy();
+                if (!this.scene.isActive() || this.gameEnded) return;
+                this.physics.resume();
                 this.isPaused = false;
                 this.resetForNextLevel();
             },
@@ -567,15 +617,15 @@ export default class GameScene extends DichopticScene {
         if (this.gameEnded) return;
         this.gameEnded = true;
 
-        this.safetyTimer.stop();
+        this.safetyTimer?.stop();
         if (this.spawnTimer) this.spawnTimer.remove();
 
         const stats = this.getDichopticStats();
         const result = createSessionResult({
             settings: this.settings,
-            caught: this.caught,
-            totalSpawned: this.totalSpawned,
-            durationMs: this.safetyTimer.getElapsedMs(),
+            caught: this.totalCaught,
+            totalSpawned: this.totalTargetsSpawned,
+            durationMs: this.safetyTimer?.getElapsedMs() ?? 0,
             level: this.level,
             fellowContrastStart: stats.fellowContrastStart,
             fellowContrastEnd: stats.fellowContrastEnd,

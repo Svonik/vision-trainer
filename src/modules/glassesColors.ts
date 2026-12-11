@@ -8,7 +8,7 @@ export type GlassesType = 'red-cyan' | 'cyan-red';
  * The weak (amblyopic) eye sees the targets it must track.
  */
 export function deriveEyeConfig(
-    glassesType: GlassesType,
+    _glassesType: GlassesType,
     weakEye: 'left' | 'right',
 ): 'platform_left' | 'platform_right' {
     // Platform is visible to the FELLOW (strong) eye, not the weak eye

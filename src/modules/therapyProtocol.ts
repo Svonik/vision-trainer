@@ -35,5 +35,5 @@ const PROTOCOLS: Record<AgeGroup, TherapyProtocol> = {
 };
 
 export function getProtocol(ageGroup: AgeGroup): TherapyProtocol {
-    return PROTOCOLS[ageGroup];
+    return PROTOCOLS[ageGroup] ?? PROTOCOLS['8-12'];
 }

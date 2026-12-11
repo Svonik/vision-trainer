@@ -1,5 +1,5 @@
 import { ArrowLeft } from 'lucide-react';
-import { useNavigate, useParams } from 'react-router';
+import { useLocation, useNavigate } from 'react-router';
 import { getGameById } from '../config/games';
 import { t } from '../modules/i18n';
 
@@ -9,7 +9,8 @@ interface TopBarProps {
 
 export function TopBar({ variant }: TopBarProps) {
     const navigate = useNavigate();
-    const { gameId } = useParams<{ gameId: string }>();
+    const location = useLocation();
+    const gameId = location.pathname.match(/^\/games\/([^/]+)\//)?.[1];
     const currentGame = gameId ? getGameById(gameId) : undefined;
 
     return (

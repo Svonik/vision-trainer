@@ -153,7 +153,7 @@ describe('SettingsHub', () => {
         );
         expect(screen.getByText(/какой глаз тренируем/i)).toBeInTheDocument();
     });
-    it('deep suppression (balancePoint > 80) persists deep_suppression, shows doctor warning, and still allows finishing recalibration', () => {
+    it('deep suppression (suppressionDepth > 80 / balancePoint < 20) persists deep_suppression, shows doctor warning, and still allows finishing recalibration', () => {
         render(
             <MemoryRouter>
                 <SettingsHub />
@@ -162,13 +162,13 @@ describe('SettingsHub', () => {
         advanceToSuppressionStep();
 
         fireEvent.change(screen.getByRole('slider'), {
-            target: { value: '100' },
+            target: { value: '15' },
         });
         fireEvent.click(
             screen.getByRole('button', { name: /проверим ещё раз/i }),
         );
         fireEvent.change(screen.getByRole('slider'), {
-            target: { value: '100' },
+            target: { value: '15' },
         });
         fireEvent.click(screen.getByRole('button', { name: /готово/i }));
 
@@ -179,24 +179,24 @@ describe('SettingsHub', () => {
                 suppression_passed: true,
             }),
         );
-        // UI passes raw balancePoint; storage layer clamps to clinical ceiling.
+        // UI passes raw balancePoint; storage layer clamps to clinical range.
         expect(saveDefaultSettings).toHaveBeenCalledWith(
             expect.objectContaining({
-                fellowEyeContrast: 100,
+                fellowEyeContrast: 15,
             }),
         );
         expect(saveCalibration).toHaveBeenCalledWith(
             expect.objectContaining({
                 suppression_result: expect.objectContaining({
-                    balancePoint: 100,
-                    suppressionDepth: 0,
+                    balancePoint: 15,
+                    suppressionDepth: 85,
                 }),
             }),
         );
         expect(appendSuppressionHistory).toHaveBeenCalledWith(
             expect.objectContaining({
-                balancePoint: 100,
-                suppressionDepth: 0,
+                balancePoint: 15,
+                suppressionDepth: 85,
             }),
         );
         // View section (with the recalibrate button) is not yet shown —
@@ -213,7 +213,7 @@ describe('SettingsHub', () => {
         ).toBeInTheDocument();
     });
 
-    it('balancePoint <= 80 persists deep_suppression:false and shows no warning', () => {
+    it('suppressionDepth <= 80 (balancePoint >= 20) persists deep_suppression:false and shows no warning', () => {
         render(
             <MemoryRouter>
                 <SettingsHub />
@@ -222,26 +222,26 @@ describe('SettingsHub', () => {
         advanceToSuppressionStep();
 
         fireEvent.change(screen.getByRole('slider'), {
-            target: { value: '80' },
+            target: { value: '20' },
         });
         fireEvent.click(
             screen.getByRole('button', { name: /проверим ещё раз/i }),
         );
         fireEvent.change(screen.getByRole('slider'), {
-            target: { value: '80' },
+            target: { value: '20' },
         });
         fireEvent.click(screen.getByRole('button', { name: /готово/i }));
-        // UI passes raw balancePoint; storage layer clamps to clinical ceiling.
+        // UI passes raw balancePoint; storage layer clamps to clinical range.
         expect(saveDefaultSettings).toHaveBeenCalledWith(
             expect.objectContaining({
-                fellowEyeContrast: 80,
+                fellowEyeContrast: 20,
             }),
         );
         expect(saveCalibration).toHaveBeenCalledWith(
             expect.objectContaining({
                 suppression_result: expect.objectContaining({
-                    balancePoint: 80,
-                    suppressionDepth: 20,
+                    balancePoint: 20,
+                    suppressionDepth: 80,
                 }),
             }),
         );

@@ -1,4 +1,3 @@
-import { Eye } from 'lucide-react';
 import { useState } from 'react';
 import { AppButton } from '@/components/AppButton';
 import { SelectionCardGroup } from '@/components/SelectionCardGroup';
@@ -37,7 +36,9 @@ function EyeIllustration({ side }: { side: 'left' | 'right' }) {
                 cx="35"
                 cy="40"
                 r="8"
-                fill={side === 'left' ? 'var(--accent)' : 'var(--text-secondary)'}
+                fill={
+                    side === 'left' ? 'var(--accent)' : 'var(--text-secondary)'
+                }
                 opacity={side === 'left' ? 0.7 : 0.3}
             />
             {/* Right eye */}
@@ -54,7 +55,9 @@ function EyeIllustration({ side }: { side: 'left' | 'right' }) {
                 cx="85"
                 cy="40"
                 r="8"
-                fill={side === 'right' ? 'var(--accent)' : 'var(--text-secondary)'}
+                fill={
+                    side === 'right' ? 'var(--accent)' : 'var(--text-secondary)'
+                }
                 opacity={side === 'right' ? 0.7 : 0.3}
             />
         </svg>

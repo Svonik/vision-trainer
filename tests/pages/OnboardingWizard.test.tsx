@@ -204,7 +204,7 @@ describe('OnboardingWizard', () => {
         expect(screen.getByText(/1 \/ 2/)).toBeInTheDocument();
     });
 
-    it('deep suppression (balancePoint > 80) persists deep_suppression, shows doctor warning, and still allows proceeding to therapy', () => {
+    it('deep suppression (suppressionDepth > 80 / balancePoint < 20) persists deep_suppression, shows doctor warning, and still allows proceeding to therapy', () => {
         render(
             <MemoryRouter>
                 <OnboardingWizard />
@@ -212,16 +212,16 @@ describe('OnboardingWizard', () => {
         );
         advanceToContrastStep();
 
-        // Trial 1: push contrast to max (100) — deep suppression
+        // Trial 1: slide fellow-eye contrast down to 15 (suppressionDepth = 85 > 80)
         fireEvent.change(screen.getByRole('slider'), {
-            target: { value: '100' },
+            target: { value: '15' },
         });
         fireEvent.click(
             screen.getByRole('button', { name: /проверим ещё раз/i }),
         );
         // Trial 2: same
         fireEvent.change(screen.getByRole('slider'), {
-            target: { value: '100' },
+            target: { value: '15' },
         });
         fireEvent.click(screen.getByRole('button', { name: /готово/i }));
 
@@ -233,19 +233,19 @@ describe('OnboardingWizard', () => {
                 suppression_passed: true,
             }),
         );
-        expect(getDefaultSettings().fellowEyeContrast).toBe(50);
+        expect(getDefaultSettings().fellowEyeContrast).toBe(15);
         expect(saveCalibration).toHaveBeenCalledWith(
             expect.objectContaining({
                 suppression_result: expect.objectContaining({
-                    balancePoint: 100,
-                    suppressionDepth: 0,
+                    balancePoint: 15,
+                    suppressionDepth: 85,
                 }),
             }),
         );
         expect(getSuppressionHistory()).toEqual([
             expect.objectContaining({
-                balancePoint: 100,
-                suppressionDepth: 0,
+                balancePoint: 15,
+                suppressionDepth: 85,
             }),
         ]);
         // Navigation (therapy access) is not blocked — it's just deferred
@@ -258,7 +258,7 @@ describe('OnboardingWizard', () => {
         expect(mockNavigate).toHaveBeenCalledWith('/mode-select');
     });
 
-    it('balancePoint <= 80 persists deep_suppression:false and shows no warning', () => {
+    it('suppressionDepth <= 80 (balancePoint >= 20) persists deep_suppression:false and shows no warning', () => {
         render(
             <MemoryRouter>
                 <OnboardingWizard />
@@ -267,28 +267,28 @@ describe('OnboardingWizard', () => {
         advanceToContrastStep();
 
         fireEvent.change(screen.getByRole('slider'), {
-            target: { value: '80' },
+            target: { value: '20' },
         });
         fireEvent.click(
             screen.getByRole('button', { name: /проверим ещё раз/i }),
         );
         fireEvent.change(screen.getByRole('slider'), {
-            target: { value: '80' },
+            target: { value: '20' },
         });
         fireEvent.click(screen.getByRole('button', { name: /готово/i }));
-        expect(getDefaultSettings().fellowEyeContrast).toBe(50);
+        expect(getDefaultSettings().fellowEyeContrast).toBe(20);
         expect(saveCalibration).toHaveBeenCalledWith(
             expect.objectContaining({
                 suppression_result: expect.objectContaining({
-                    balancePoint: 80,
-                    suppressionDepth: 20,
+                    balancePoint: 20,
+                    suppressionDepth: 80,
                 }),
             }),
         );
         expect(getSuppressionHistory()).toEqual([
             expect.objectContaining({
-                balancePoint: 80,
-                suppressionDepth: 20,
+                balancePoint: 20,
+                suppressionDepth: 80,
             }),
         ]);
 

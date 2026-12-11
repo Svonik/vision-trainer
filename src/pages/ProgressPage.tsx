@@ -2,6 +2,7 @@ import {
     AlertTriangle,
     Calendar,
     Clock,
+    Eye,
     Gamepad2,
     Star,
     TrendingUp,
@@ -11,12 +12,22 @@ import { useNavigate } from 'react-router';
 import { AppButton } from '@/components/AppButton';
 import { formatDuration, formatTotalTime } from '@/lib/formatTime';
 import { getGameById } from '../config/games';
-import { SPEEDS } from '../modules/constants';
+import { CLINICAL_CONTRAST, SPEEDS } from '../modules/constants';
 import type { SessionResult } from '../modules/gameState';
 import { t } from '../modules/i18n';
 import { computeWeeklySchedule } from '../modules/scheduleTracker';
 import { getCachedSessions } from '../modules/sessionCache';
+import { getCalibration, getSuppressionHistory } from '../modules/storage';
 import { getConsecutiveAdverseCount } from '../modules/wellnessCheck';
+
+function pluralRu(n: number, one: string, few: string, many: string): string {
+    const abs = Math.abs(n) % 100;
+    const mod10 = abs % 10;
+    if (abs >= 11 && abs <= 19) return many;
+    if (mod10 === 1) return one;
+    if (mod10 >= 2 && mod10 <= 4) return few;
+    return many;
+}
 
 function formatDate(iso: string): string {
     try {
@@ -34,7 +45,7 @@ function formatDate(iso: string): string {
 const SessionRow = React.memo(function SessionRow({
     session,
 }: {
-    session: any;
+    session: SessionResult;
 }) {
     const game = session.game ? getGameById(session.game) : undefined;
     const gameName = game
@@ -81,6 +92,45 @@ export function ProgressPage() {
     const sessions = useMemo(() => getCachedSessions(), []);
     const sorted = useMemo(() => [...sessions].reverse(), [sessions]);
 
+    // Filter to training sessions for clinical metrics (hooks must stay unconditional)
+    const trainingSessions = useMemo(
+        () => sessions.filter((s: SessionResult) => s.mode !== 'freeplay'),
+        [sessions],
+    );
+
+    const contrastEntries = useMemo(
+        () =>
+            trainingSessions
+                .filter((s: SessionResult) => s.fellow_contrast_end != null)
+                .slice(-10)
+                .map((s: SessionResult) => ({
+                    date: s.timestamp ? formatDate(s.timestamp) : '—',
+                    value: s.fellow_contrast_end as number,
+                })),
+        [trainingSessions],
+    );
+
+    const schedule = useMemo(
+        () => computeWeeklySchedule(trainingSessions),
+        [trainingSessions],
+    );
+
+    const adverseCount = useMemo(
+        () => getConsecutiveAdverseCount(sessions),
+        [sessions],
+    );
+
+    const calibration = getCalibration?.();
+    const suppressionHistory = getSuppressionHistory?.() ?? [];
+    const currentSuppression =
+        suppressionHistory.length > 0
+            ? suppressionHistory[suppressionHistory.length - 1]
+            : null;
+    const previousSuppression =
+        suppressionHistory.length > 1
+            ? suppressionHistory[suppressionHistory.length - 2]
+            : null;
+
     if (sorted.length === 0) {
         return (
             <div className="flex flex-col items-center justify-center min-h-[70vh] p-6 text-center space-y-6">
@@ -108,7 +158,8 @@ export function ProgressPage() {
         sessions.length > 0
             ? Math.round(
                   (sessions.reduce(
-                      (sum: number, s: any) => sum + (s.hit_rate ?? 0),
+                      (sum: number, s: SessionResult) =>
+                          sum + (s.hit_rate ?? 0),
                       0,
                   ) /
                       sessions.length) *
@@ -116,38 +167,12 @@ export function ProgressPage() {
               )
             : 0;
     const totalTime = sessions.reduce(
-        (sum: number, s: any) => sum + (s.duration_s ?? 0),
+        (sum: number, s: SessionResult) => sum + (s.duration_s ?? 0),
         0,
     );
 
-    // Filter to training sessions for clinical metrics
-    const trainingSessions = useMemo(
-        () => sessions.filter((s: SessionResult) => s.mode !== 'freeplay'),
-        [sessions],
-    );
-
-    // Clinical metrics — use training sessions only
-    const contrastEntries = useMemo(
-        () =>
-            trainingSessions
-                .filter((s: SessionResult) => s.fellow_contrast_end != null)
-                .slice(-10)
-                .map((s: SessionResult) => ({
-                    date: s.timestamp ? formatDate(s.timestamp) : '—',
-                    value: s.fellow_contrast_end as number,
-                })),
-        [trainingSessions],
-    );
-
-    const schedule = useMemo(
-        () => computeWeeklySchedule(trainingSessions as SessionResult[]),
-        [trainingSessions],
-    );
-
-    const adverseCount = useMemo(
-        () => getConsecutiveAdverseCount(sessions as SessionResult[]),
-        [sessions],
-    );
+    const contrastRange =
+        CLINICAL_CONTRAST.FELLOW_CEILING - CLINICAL_CONTRAST.FELLOW_FLOOR;
 
     return (
         <div className="p-4 space-y-4 max-w-lg mx-auto">
@@ -183,6 +208,40 @@ export function ProgressPage() {
                 </div>
             </div>
 
+            {/* Clinical profile & suppression dynamics */}
+            {(currentSuppression || calibration) && (
+                <div className="bg-[var(--surface)] border border-[var(--border)]/50 rounded-3xl p-5 space-y-2">
+                    <h2 className="font-[var(--font-display)] text-lg text-[var(--text)] flex items-center gap-2">
+                        <Eye className="w-5 h-5 text-[var(--accent)]" />
+                        {t('stats.suppressionDepth')}
+                    </h2>
+                    {currentSuppression && (
+                        <div className="flex items-baseline justify-between">
+                            <span className="text-[var(--text-secondary)] text-sm">
+                                {previousSuppression
+                                    ? `${t('stats.suppressionWasNow')}: ${previousSuppression.suppressionDepth}% → ${currentSuppression.suppressionDepth}%`
+                                    : `${t('suppression.result')}`}
+                            </span>
+                            <span className="font-[var(--font-display)] text-xl text-[var(--text)] tabular-nums">
+                                {currentSuppression.suppressionDepth}%
+                            </span>
+                        </div>
+                    )}
+                    {calibration && (
+                        <div className="flex items-baseline justify-between text-sm">
+                            <span className="text-[var(--text-secondary)]">
+                                {t('stats.amblyopiaType')}
+                            </span>
+                            <span className="text-[var(--text)] font-medium">
+                                {t(
+                                    `amblyopiaType.${calibration.amblyopia_type}`,
+                                )}
+                            </span>
+                        </div>
+                    )}
+                </div>
+            )}
+
             {/* Contrast trend */}
             {contrastEntries.length > 0 && (
                 <div className="bg-[var(--surface)] border border-[var(--border)]/50 rounded-3xl p-5 space-y-3">
@@ -191,24 +250,42 @@ export function ProgressPage() {
                         {t('progress.contrast_trend')}
                     </h2>
                     <div className="space-y-2">
-                        {contrastEntries.map((entry, idx) => (
-                            <div key={idx} className="flex items-center gap-3">
-                                <span className="text-[var(--text-secondary)] text-sm w-16 shrink-0 tabular-nums">
-                                    {entry.date}
-                                </span>
-                                <div className="flex-1 h-5 bg-[var(--border)]/30 rounded-full overflow-hidden">
-                                    <div
-                                        className="h-full bg-[var(--accent)] rounded-full transition-all"
-                                        style={{
-                                            width: `${Math.min(100, entry.value)}%`,
-                                        }}
-                                    />
+                        {contrastEntries.map((entry, idx) => {
+                            const normalizedPct =
+                                contrastRange > 0
+                                    ? Math.min(
+                                          100,
+                                          Math.max(
+                                              0,
+                                              ((entry.value -
+                                                  CLINICAL_CONTRAST.FELLOW_FLOOR) /
+                                                  contrastRange) *
+                                                  100,
+                                          ),
+                                      )
+                                    : 0;
+                            return (
+                                <div
+                                    key={idx}
+                                    className="flex items-center gap-3"
+                                >
+                                    <span className="text-[var(--text-secondary)] text-sm w-16 shrink-0 tabular-nums">
+                                        {entry.date}
+                                    </span>
+                                    <div className="flex-1 h-5 bg-[var(--border)]/30 rounded-full overflow-hidden">
+                                        <div
+                                            className="h-full bg-[var(--accent)] rounded-full transition-all"
+                                            style={{
+                                                width: `${normalizedPct}%`,
+                                            }}
+                                        />
+                                    </div>
+                                    <span className="text-[var(--text)] text-sm font-medium w-10 text-right tabular-nums">
+                                        {entry.value}%
+                                    </span>
                                 </div>
-                                <span className="text-[var(--text)] text-sm font-medium w-10 text-right tabular-nums">
-                                    {entry.value}%
-                                </span>
-                            </div>
-                        ))}
+                            );
+                        })}
                     </div>
                 </div>
             )}
@@ -249,11 +326,12 @@ export function ProgressPage() {
                     </h2>
                     <p className="text-[var(--text-secondary)] text-sm">
                         {adverseCount}{' '}
-                        {adverseCount === 1
-                            ? 'сессия подряд с жалобами'
-                            : adverseCount < 5
-                              ? 'сессии подряд с жалобами'
-                              : 'сессий подряд с жалобами'}
+                        {pluralRu(
+                            adverseCount,
+                            t('progress.adverseOne'),
+                            t('progress.adverseFew'),
+                            t('progress.adverseMany'),
+                        )}
                     </p>
                     {adverseCount >= 3 && (
                         <p className="text-[var(--accent-secondary)] text-sm font-medium">
@@ -277,11 +355,12 @@ export function ProgressPage() {
                 <TrendingUp className="w-4 h-4 text-[var(--text-secondary)]" />
                 <p className="text-[var(--text-secondary)] text-sm">
                     {totalSessions}{' '}
-                    {totalSessions === 1
-                        ? t('progress.sessionsOne')
-                        : totalSessions < 5
-                          ? t('progress.sessionsFew')
-                          : t('progress.sessionsMany')}
+                    {pluralRu(
+                        totalSessions,
+                        t('progress.sessionsOne'),
+                        t('progress.sessionsFew'),
+                        t('progress.sessionsMany'),
+                    )}
                 </p>
             </div>
         </div>

@@ -9,7 +9,7 @@ import {
     getAllCompletedDays,
 } from '@/modules/scheduleTracker';
 import { getCachedSessions } from '@/modules/sessionCache';
-import { getActiveCourse } from '@/modules/therapyCourse';
+import { getLatestCourse } from '@/modules/therapyCourse';
 import { hasAdverseSymptoms } from '@/modules/wellnessCheck';
 
 function computeCourseStars(sessions: readonly SessionResult[]): 1 | 2 | 3 {
@@ -101,7 +101,7 @@ export function TrainingSummaryPage() {
 
     const narrative = useMemo(() => {
         const allSessions = getCachedSessions();
-        const course = getActiveCourse();
+        const course = getLatestCourse();
 
         // Filter to course training sessions only
         const courseSessions = allSessions.filter((s) => {
@@ -185,7 +185,7 @@ export function TrainingSummaryPage() {
                         {/* Adherence */}
                         <StatRow
                             label={t('training_summary.adherence')}
-                            value={`${narrative.adherencePercent}% (${narrative.completedDays} ${t('training_summary.adherence_days')})`}
+                            value={`${narrative.adherencePercent}% (${narrative.completedDays}/${narrative.expectedDays} ${t('training_summary.adherence_days')})`}
                         />
 
                         {/* Wellness */}

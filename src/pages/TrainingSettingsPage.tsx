@@ -1,5 +1,5 @@
 import { ArrowLeft } from 'lucide-react';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { AppButton } from '@/components/AppButton';
 import { ContrastIndicator } from '@/components/ContrastIndicator';
@@ -10,12 +10,9 @@ import { SPEED_KEYS, SPEEDS } from '../modules/constants';
 import type { GlassesType } from '../modules/glassesColors';
 import { deriveEyeConfig } from '../modules/glassesColors';
 import { t } from '../modules/i18n';
+import { getCachedSessions } from '../modules/sessionCache';
 import { GAME_TITLE_KEYS, generateSession } from '../modules/sessionEngine';
-import {
-    getCalibration,
-    getDefaultSettings,
-    getSessions,
-} from '../modules/storage';
+import { getCalibration, getDefaultSettings } from '../modules/storage';
 import { getActiveCourse, startCourse } from '../modules/therapyCourse';
 
 function GamePill({ gameId, index }: { gameId: string; index: number }) {
@@ -41,17 +38,25 @@ export function TrainingSettingsPage() {
     const location = useLocation();
     const { settings, updateSettings } = useGameSettings();
 
-    const sessions = getSessions();
-    // Accept session passed via navigation state (allows re-entry without regenerating)
-    const sessionGames: string[] =
-        location.state?.sessionGames ?? generateSession(sessions);
+    // Accept session passed via navigation state (memoized so speed changes don't regenerate)
+    const [sessionGames] = useState<string[]>(
+        () =>
+            location.state?.sessionGames ??
+            generateSession(getCachedSessions()),
+    );
 
     useEffect(() => {
         const calibration = getCalibration();
         const defaults = getDefaultSettings();
+        const glassesType = calibration.glasses_type ?? 'red-cyan';
+        const eyeConfig = deriveEyeConfig(
+            glassesType,
+            calibration.weak_eye ?? 'left',
+        );
         updateSettings({
-            glassesType: calibration.glasses_type ?? 'red-cyan',
+            glassesType,
             speed: defaults.speed ?? 'slow',
+            eyeConfig,
             fellowEyeContrast: defaults.fellowEyeContrast ?? 30,
         });
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -62,7 +67,7 @@ export function TrainingSettingsPage() {
     const handleStart = () => {
         const calibration = getCalibration();
         const eyeConfig = deriveEyeConfig(
-            (calibration.glasses_type ?? 'red-cyan') as GlassesType,
+            calibration.glasses_type ?? 'red-cyan',
             calibration.weak_eye ?? 'left',
         );
 
@@ -75,7 +80,11 @@ export function TrainingSettingsPage() {
         }
 
         navigate('/training/play', {
-            state: { sessionGames, settings: { ...settings, eyeConfig } },
+            state: {
+                sessionGames,
+                settings: { ...settings, eyeConfig },
+                gatePassed: location.state?.gatePassed,
+            },
         });
     };
 

@@ -1,8 +1,10 @@
 import {
-    clampFellowEyeContrast,
     CURRENT_VERSION,
+    clampFellowEyeContrast,
     STORAGE_KEYS,
 } from './constants';
+import type { SessionResult } from './gameState';
+import type { GlassesType } from './glassesColors';
 
 export type AmblyopiaType =
     | 'strabismus'
@@ -14,7 +16,7 @@ export interface CalibrationData {
     suppression_passed: boolean;
     deep_suppression: boolean;
     last_calibrated: string | null;
-    glasses_type: string;
+    glasses_type: GlassesType;
     age_group: '4-7' | '8-12';
     weak_eye: 'left' | 'right';
     amblyopia_type: AmblyopiaType;
@@ -43,7 +45,7 @@ const DEFAULT_CALIBRATION: CalibrationData = {
 
 const DEFAULT_SETTINGS: DefaultSettings = {
     speed: 'slow',
-    eyeConfig: 'platform_left',
+    eyeConfig: 'platform_right',
     fellowEyeContrast: 30,
 };
 
@@ -108,7 +110,12 @@ export const getCalibration = (): CalibrationData => {
     const stored = read(
         STORAGE_KEYS.CALIBRATION,
     ) as Partial<CalibrationData> | null;
-    return { ...DEFAULT_CALIBRATION, ...(stored || {}) };
+    const merged = { ...DEFAULT_CALIBRATION, ...(stored || {}) };
+    return {
+        ...merged,
+        glasses_type:
+            merged.glasses_type === 'cyan-red' ? 'cyan-red' : 'red-cyan',
+    };
 };
 
 export const saveCalibration = (cal: CalibrationData): void =>
@@ -139,14 +146,14 @@ export const appendSuppressionHistory = (record: SuppressionRecord): void => {
     ]);
 };
 
-export const getSessions = (): unknown[] =>
-    (read(STORAGE_KEYS.SESSIONS) as unknown[] | null) || [];
+export const getSessions = (): SessionResult[] =>
+    (read(STORAGE_KEYS.SESSIONS) as SessionResult[] | null) || [];
 
 export const writeSessions = (sessions: unknown[]): void => {
     write(STORAGE_KEYS.SESSIONS, sessions);
 };
 
-export const addSession = (session: unknown): void => {
+export const addSession = (session: Partial<SessionResult>): void => {
     const sessions = getSessions();
     write(STORAGE_KEYS.SESSIONS, [...sessions, session]);
 };

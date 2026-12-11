@@ -42,15 +42,32 @@ export default class SnakeGameScene extends DichopticScene {
         this.safetyExtendHandler = () => {
             if (this.safetyTimer?.canExtend()) {
                 this.safetyTimer.extend();
+                this.safetyTimer.resume();
                 this.isPaused = false;
+                if (this.pauseOverlay) {
+                    this.pauseOverlay.forEach((el) => el.destroy());
+                    this.pauseOverlay = null;
+                }
+            }
+        };
+        this.reactPauseHandler = (data) => {
+            if (
+                data?.source === 'react' &&
+                this.safetyTimer &&
+                !this.countdownActive &&
+                !this.isGameOver &&
+                !this.gameEnded
+            ) {
+                this.togglePause();
             }
         };
 
         EventBus.on('start-snake-game', this.startGameHandler);
         EventBus.on('safety-finish', this.safetyFinishHandler);
         EventBus.on('safety-extend', this.safetyExtendHandler);
+        EventBus.on('toggle-pause', this.reactPauseHandler);
 
-        this.events.on('shutdown', this.shutdown, this);
+        this.registerLifecycleCleanup(() => this.shutdown());
 
         EventBus.emit('current-scene-ready', this);
     }
@@ -173,20 +190,40 @@ export default class SnakeGameScene extends DichopticScene {
         const protocol = getProtocol(calibration.age_group || '8-12');
         this.safetyTimer = createSafetyTimer({
             onWarning: () =>
-                EventBus.emit('safety-timer-warning', { type: 'warning' }),
-            onBreak: () =>
-                EventBus.emit('safety-timer-warning', { type: 'break' }),
+                EventBus.emit('safety-timer-warning', {
+                    type: 'warning',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                }),
+            onBreak: () => {
+                if (!this.isPaused) {
+                    this.isPaused = true;
+                    this.safetyTimer?.pause();
+                }
+                EventBus.emit('safety-timer-warning', {
+                    type: 'break',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                });
+            },
             protocol,
+            initialElapsedMs: this.settings.sessionElapsedMs ?? 0,
         });
 
         this.isPaused = true; // freeze during countdown
+        this.countdownActive = true;
         this.gameEnded = false;
         this.isGameOver = false;
         this.pauseOverlay = null;
 
         // Tab blur → auto-pause (named handler for cleanup)
         this.blurHandler = () => {
-            if (!this.isPaused && !this.isGameOver) this.togglePause();
+            if (
+                !this.isPaused &&
+                !this.countdownActive &&
+                !this.isGameOver &&
+                !this.gameEnded
+            ) {
+                this.togglePause();
+            }
         };
         this.game.events.on('blur', this.blurHandler);
 
@@ -203,6 +240,8 @@ export default class SnakeGameScene extends DichopticScene {
         const cx = this.field.x + this.field.w / 2;
         const cy = this.field.y + this.field.h / 2;
         GameVFX.countdown(this, cx, cy, () => {
+            this.countdownActive = false;
+            if (!this.scene.isActive() || this.gameEnded) return;
             this.isPaused = false;
             this.input.setDefaultCursor('none');
             this.safetyTimer.start();
@@ -213,20 +252,28 @@ export default class SnakeGameScene extends DichopticScene {
         EventBus.removeListener('start-snake-game', this.startGameHandler);
         EventBus.removeListener('safety-finish', this.safetyFinishHandler);
         EventBus.removeListener('safety-extend', this.safetyExtendHandler);
+        EventBus.removeListener('toggle-pause', this.reactPauseHandler);
         if (this.safetyTimer) this.safetyTimer.stop();
         if (this.blurHandler) this.game.events.off('blur', this.blurHandler);
         this.input.setDefaultCursor('default');
     }
 
     update(_time, delta) {
-        if (this.escKey && Phaser.Input.Keyboard.JustDown(this.escKey)) {
+        if (
+            this.escKey &&
+            Phaser.Input.Keyboard.JustDown(this.escKey) &&
+            !this.countdownActive &&
+            !this.isGameOver &&
+            !this.gameEnded
+        ) {
             this.togglePause();
             return;
         }
         if (this.isPaused || this.isGameOver) return;
         if (!this.snake) return;
 
-        // Handle direction input — check against nextDirection to prevent reversal on buffered inputs
+        // Handle direction input — check opposite against active `this.direction` (not buffered nextDirection)
+        // to block 180-degree self-collisions caused by rapid two-key taps within one tick.
         // Touch: use one-shot flag per direction to avoid repeating each frame
         const touchUpJust =
             this.touchDPad?.up?.isDown && this._touchDirFired !== 'up';
@@ -250,7 +297,7 @@ export default class SnakeGameScene extends DichopticScene {
             (Phaser.Input.Keyboard.JustDown(this.cursors.up) ||
                 Phaser.Input.Keyboard.JustDown(this.wasd.up) ||
                 touchUpJust) &&
-            this.nextDirection.y !== 1
+            this.direction.y !== 1
         ) {
             this.nextDirection = { ...DIR.UP };
             if (touchUpJust) this._touchDirFired = 'up';
@@ -258,7 +305,7 @@ export default class SnakeGameScene extends DichopticScene {
             (Phaser.Input.Keyboard.JustDown(this.cursors.down) ||
                 Phaser.Input.Keyboard.JustDown(this.wasd.down) ||
                 touchDownJust) &&
-            this.nextDirection.y !== -1
+            this.direction.y !== -1
         ) {
             this.nextDirection = { ...DIR.DOWN };
             if (touchDownJust) this._touchDirFired = 'down';
@@ -266,7 +313,7 @@ export default class SnakeGameScene extends DichopticScene {
             (Phaser.Input.Keyboard.JustDown(this.cursors.left) ||
                 Phaser.Input.Keyboard.JustDown(this.wasd.left) ||
                 touchLeftJust) &&
-            this.nextDirection.x !== 1
+            this.direction.x !== 1
         ) {
             this.nextDirection = { ...DIR.LEFT };
             if (touchLeftJust) this._touchDirFired = 'left';
@@ -274,7 +321,7 @@ export default class SnakeGameScene extends DichopticScene {
             (Phaser.Input.Keyboard.JustDown(this.cursors.right) ||
                 Phaser.Input.Keyboard.JustDown(this.wasd.right) ||
                 touchRightJust) &&
-            this.nextDirection.x !== -1
+            this.direction.x !== -1
         ) {
             this.nextDirection = { ...DIR.RIGHT };
             if (touchRightJust) this._touchDirFired = 'right';
@@ -302,13 +349,17 @@ export default class SnakeGameScene extends DichopticScene {
         this.renderFood();
 
         // HUD update
-        if (this.safetyTimer && this.hud) {
-            GameVisuals.updateHUD(
-                this.hud,
-                this.level,
-                this.safetyTimer.getElapsedMs(),
-                `★ ${this.score}`,
-            );
+        if (this.safetyTimer) {
+            const elapsed = this.safetyTimer.getElapsedMs();
+            this.emitTimerTick(elapsed);
+            if (this.hud) {
+                GameVisuals.updateHUD(
+                    this.hud,
+                    this.level,
+                    elapsed,
+                    `★ ${this.score}`,
+                );
+            }
         }
     }
 
@@ -469,16 +520,16 @@ export default class SnakeGameScene extends DichopticScene {
                     w + 6,
                     h + 6,
                 );
-                // Head — core (brighter)
+                // Head — core capped at clinical fellowAlpha (never >1x fellowAlpha)
                 this.snakeGraphics.fillStyle(
                     this.platformColor,
-                    Math.min(1, this.platformAlpha * 1.3),
+                    this.platformAlpha,
                 );
                 this.snakeGraphics.fillRect(px - w / 2, py - h / 2, w, h);
-                // Head highlight strip
+                // Head highlight strip (same fellowAlpha ceiling)
                 this.snakeGraphics.fillStyle(
                     this.platformColor,
-                    Math.min(1, this.platformAlpha * 1.5),
+                    this.platformAlpha,
                 );
                 this.snakeGraphics.fillRect(
                     px - w / 2 + 2,
@@ -561,18 +612,22 @@ export default class SnakeGameScene extends DichopticScene {
 
         const bg = this.add
             .rectangle(cx, cy, 300, 200, COLORS.BLACK, 0.85)
-            .setStrokeStyle(2, COLORS.GRAY);
+            .setStrokeStyle(2, COLORS.GRAY)
+            .setDepth(1000)
+            .setInteractive();
         const title = this.add
             .text(cx, cy - 50, t('game.pause'), {
                 fontSize: '24px',
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1001);
 
         const resumeBtn = this.add
             .rectangle(cx, cy + 10, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const resumeText = this.add
             .text(cx, cy + 10, t('game.resume'), {
@@ -580,12 +635,17 @@ export default class SnakeGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
-        resumeBtn.on('pointerup', () => this.togglePause());
+            .setOrigin(0.5)
+            .setDepth(1002);
+        resumeBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.togglePause();
+        });
 
         const quitBtn = this.add
             .rectangle(cx, cy + 60, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const quitText = this.add
             .text(cx, cy + 60, t('game.quit'), {
@@ -593,8 +653,12 @@ export default class SnakeGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
-        quitBtn.on('pointerup', () => this.endGame());
+            .setOrigin(0.5)
+            .setDepth(1002);
+        quitBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.endGame();
+        });
 
         this.pauseOverlay = [
             bg,

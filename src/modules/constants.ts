@@ -125,6 +125,7 @@ export const STORAGE_KEYS = {
     SESSIONS: 'vt_sessions',
     DEFAULT_SETTINGS: 'vt_default_settings',
     SUPPRESSION_HISTORY: 'vt_suppression_history',
+    ACTIVE_COURSE: 'vt_active_course',
 } as const;
 
 export const CURRENT_VERSION = '1.0' as const;

@@ -40,15 +40,31 @@ export default class CatchMonstersGameScene extends DichopticScene {
         this.safetyExtendHandler = () => {
             if (this.safetyTimer?.canExtend()) {
                 this.safetyTimer.extend();
+                this.safetyTimer.resume();
                 this.isPaused = false;
+                if (this.pauseOverlay) {
+                    this.pauseOverlay.forEach((el) => el.destroy());
+                    this.pauseOverlay = null;
+                }
+            }
+        };
+        this.reactPauseHandler = (data) => {
+            if (
+                data?.source === 'react' &&
+                this.safetyTimer &&
+                !this.countdownActive &&
+                !this.gameEnded
+            ) {
+                this.togglePause();
             }
         };
 
         EventBus.on('start-catchmonsters-game', this.startGameHandler);
         EventBus.on('safety-finish', this.safetyFinishHandler);
         EventBus.on('safety-extend', this.safetyExtendHandler);
+        EventBus.on('toggle-pause', this.reactPauseHandler);
 
-        this.events.on('shutdown', this.shutdown, this);
+        this.registerLifecycleCleanup(() => this.shutdown());
 
         EventBus.emit('current-scene-ready', this);
     }
@@ -76,8 +92,11 @@ export default class CatchMonstersGameScene extends DichopticScene {
         this.baseSpeed = MONSTER_SPEEDS[this.settings.speed] || 70;
         this.activeMonsterCount = MONSTER_COUNT[this.settings.speed] || 3;
         this.monstersCaught = 0;
+        this.totalCaught = 0;
+        this.bonusScore = 0;
         this.totalMonsters = 0;
         this.speedTier = 0; // tracks difficulty progression tier
+        this.resumeGraceUntil = 0;
 
         // Frame (both eyes)
         GameVisuals.drawBgGrid(this, fx, fy, fw, fh);
@@ -130,14 +149,27 @@ export default class CatchMonstersGameScene extends DichopticScene {
             this.spawnMonster();
         }
 
+        this.escKey = this.input.keyboard?.addKey(
+            Phaser.Input.Keyboard.KeyCodes.ESC,
+        );
+
         // Pointer move → crosshair follows
         this.input.on('pointermove', (pointer) => {
-            if (!this.isPaused) this.moveCrosshair(pointer.x, pointer.y);
+            if (!this.isPaused && !this.countdownActive && !this.gameEnded) {
+                this.moveCrosshair(pointer.x, pointer.y);
+            }
         });
 
         // Click → catch monster
         this.input.on('pointerup', (pointer) => {
-            if (!this.isPaused) this.tryClick(pointer.x, pointer.y);
+            if (
+                !this.isPaused &&
+                !this.countdownActive &&
+                !this.gameEnded &&
+                this.time.now >= this.resumeGraceUntil
+            ) {
+                this.tryClick(pointer.x, pointer.y);
+            }
         });
 
         // Safety timer
@@ -145,26 +177,43 @@ export default class CatchMonstersGameScene extends DichopticScene {
         const protocol = getProtocol(calibration.age_group || '8-12');
         this.safetyTimer = createSafetyTimer({
             onWarning: () =>
-                EventBus.emit('safety-timer-warning', { type: 'warning' }),
-            onBreak: () =>
-                EventBus.emit('safety-timer-warning', { type: 'break' }),
+                EventBus.emit('safety-timer-warning', {
+                    type: 'warning',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                }),
+            onBreak: () => {
+                if (!this.isPaused) {
+                    this.isPaused = true;
+                    this.safetyTimer?.pause();
+                }
+                EventBus.emit('safety-timer-warning', {
+                    type: 'break',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                });
+            },
             protocol,
+            initialElapsedMs: this.settings.sessionElapsedMs ?? 0,
         });
 
         this.isPaused = false;
+        this.countdownActive = true;
         this.pauseOverlay = null;
         this.trailCounter = 0;
         this.gameEnded = false;
 
         // Tab blur → auto-pause (store reference for cleanup)
         this.blurHandler = () => {
-            if (!this.isPaused) this.togglePause();
+            if (!this.isPaused && !this.countdownActive && !this.gameEnded) {
+                this.togglePause();
+            }
         };
         this.game.events.on('blur', this.blurHandler);
 
         // Pause gameplay until countdown finishes
         this.isPaused = true;
         GameVFX.countdown(this, ccx, ccy, () => {
+            this.countdownActive = false;
+            if (!this.scene.isActive() || this.gameEnded) return;
             this.isPaused = false;
             this.input.setDefaultCursor('none');
             this.safetyTimer.start();
@@ -281,9 +330,11 @@ export default class CatchMonstersGameScene extends DichopticScene {
         const { radius } = m;
         const isSmall = radius < 20;
 
-        // Points: small = +2, large = +1
+        // Points: small = +2, large = +1 (bonusScore tracks weighted points; monstersCaught tracks catches 1:1)
         const points = isSmall ? 2 : 1;
-        this.monstersCaught += points;
+        this.monstersCaught++;
+        this.totalCaught++;
+        this.bonusScore += points;
         if (this.hud)
             this.hud.scoreText.setText(
                 `★ ${this.monstersCaught}/${WIN_CATCHES}`,
@@ -306,7 +357,6 @@ export default class CatchMonstersGameScene extends DichopticScene {
         if (newTier > this.speedTier) {
             this.speedTier = newTier;
             // Update existing monsters' base speed
-            const _tierMultiplier = 1 + this.speedTier * SPEED_BOOST_PER_TIER;
             for (const mon of this.monsters) {
                 const angle = Math.atan2(mon.baseVy, mon.baseVx);
                 const currentMagnitude = Math.hypot(mon.baseVx, mon.baseVy);
@@ -326,6 +376,7 @@ export default class CatchMonstersGameScene extends DichopticScene {
         this.time.delayedCall(500, () => {
             if (
                 !this.isPaused &&
+                !this.gameEnded &&
                 this.monsters.length < this.activeMonsterCount
             ) {
                 this.spawnMonster();
@@ -340,18 +391,24 @@ export default class CatchMonstersGameScene extends DichopticScene {
         );
         EventBus.removeListener('safety-finish', this.safetyFinishHandler);
         EventBus.removeListener('safety-extend', this.safetyExtendHandler);
+        EventBus.removeListener('toggle-pause', this.reactPauseHandler);
         if (this.safetyTimer) this.safetyTimer.stop();
         if (this.blurHandler) this.game.events.off('blur', this.blurHandler);
         this.input.setDefaultCursor('default');
     }
 
     update(_time, delta) {
-        if (this.isPaused || !this.monsters) return;
-        // ESC to toggle pause
-        if (this.escKey && Phaser.Input.Keyboard.JustDown(this.escKey)) {
+        // ESC to toggle pause — checked BEFORE isPaused guard so ESC can also unpause
+        if (
+            this.escKey &&
+            Phaser.Input.Keyboard.JustDown(this.escKey) &&
+            !this.countdownActive &&
+            !this.gameEnded
+        ) {
             this.togglePause();
             return;
         }
+        if (this.isPaused || !this.monsters) return;
 
         const dt = delta / 1000;
         const { x: fx, y: fy, w: fw, h: fh } = this.field;
@@ -411,16 +468,19 @@ export default class CatchMonstersGameScene extends DichopticScene {
         }
 
         // HUD update
-        if (this.safetyTimer && this.hud) {
-            GameVisuals.updateHUD(
-                this.hud,
-                this.level,
-                this.safetyTimer.getElapsedMs(),
-                `★ ${this.monstersCaught}/${WIN_CATCHES}`,
-            );
+        if (this.safetyTimer) {
+            const elapsed = this.safetyTimer.getElapsedMs();
+            this.emitTimerTick(elapsed);
+            if (this.hud) {
+                GameVisuals.updateHUD(
+                    this.hud,
+                    this.level,
+                    elapsed,
+                    `★ ${this.monstersCaught}/${WIN_CATCHES}`,
+                );
+            }
         }
     }
-
 
     togglePause() {
         this.isPaused = !this.isPaused;
@@ -429,6 +489,7 @@ export default class CatchMonstersGameScene extends DichopticScene {
             this.input.setDefaultCursor('default');
             this.showPauseMenu();
         } else {
+            this.resumeGraceUntil = this.time.now + 80;
             this.safetyTimer.resume();
             this.input.setDefaultCursor('none');
             if (this.pauseOverlay) {
@@ -444,18 +505,22 @@ export default class CatchMonstersGameScene extends DichopticScene {
 
         const bg = this.add
             .rectangle(cx, cy, 300, 200, COLORS.BLACK, 0.85)
-            .setStrokeStyle(2, COLORS.GRAY);
+            .setStrokeStyle(2, COLORS.GRAY)
+            .setDepth(1000)
+            .setInteractive();
         const title = this.add
             .text(cx, cy - 50, t('game.pause'), {
                 fontSize: '24px',
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1001);
 
         const resumeBtn = this.add
             .rectangle(cx, cy + 10, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const resumeText = this.add
             .text(cx, cy + 10, t('game.resume'), {
@@ -463,12 +528,17 @@ export default class CatchMonstersGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
-        resumeBtn.on('pointerup', () => this.togglePause());
+            .setOrigin(0.5)
+            .setDepth(1002);
+        resumeBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.togglePause();
+        });
 
         const quitBtn = this.add
             .rectangle(cx, cy + 60, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const quitText = this.add
             .text(cx, cy + 60, t('game.quit'), {
@@ -476,8 +546,12 @@ export default class CatchMonstersGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
-        quitBtn.on('pointerup', () => this.endGame(false));
+            .setOrigin(0.5)
+            .setDepth(1002);
+        quitBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.endGame(false);
+        });
 
         this.pauseOverlay = [
             bg,
@@ -518,6 +592,7 @@ export default class CatchMonstersGameScene extends DichopticScene {
             hold: 1500,
             onComplete: () => {
                 levelText.destroy();
+                if (!this.scene.isActive() || this.gameEnded) return;
                 this.isPaused = false;
                 this.resetForNextLevel();
             },
@@ -540,26 +615,36 @@ export default class CatchMonstersGameScene extends DichopticScene {
             m.baseVx = Math.cos(angle) * newSpeed;
             m.baseVy = Math.sin(angle) * newSpeed;
         }
+        // Replenish missing monsters so a new level can never start empty
+        while (this.monsters.length < this.activeMonsterCount) {
+            this.spawnMonster();
+        }
     }
 
     endGame(won) {
         if (this.gameEnded) return;
         this.gameEnded = true;
 
-        this.safetyTimer.stop();
+        this.safetyTimer?.stop();
 
         const result = {
             game: 'catchmonsters',
             timestamp: new Date().toISOString(),
-            duration_s: Math.round(this.safetyTimer.getElapsedMs() / 1000),
-            caught: this.monstersCaught,
+            duration_s: Math.round(
+                (this.safetyTimer?.getElapsedMs() ?? 0) / 1000,
+            ),
+            caught: this.totalCaught,
             total_spawned: this.totalMonsters,
             hit_rate:
                 this.totalMonsters > 0
-                    ? Math.round(
-                          (this.monstersCaught / this.totalMonsters) * 100,
-                      ) / 100
+                    ? Math.min(
+                          1,
+                          Math.round(
+                              (this.totalCaught / this.totalMonsters) * 100,
+                          ) / 100,
+                      )
                     : 0,
+            score: this.bonusScore,
             contrast_left: this.settings.contrastLeft,
             contrast_right: this.settings.contrastRight,
             speed: this.settings.speed,

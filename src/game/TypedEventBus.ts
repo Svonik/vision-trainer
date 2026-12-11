@@ -1,39 +1,31 @@
+import type { StartEventName } from '../config/gameScenes';
+import type { SessionResult } from '../modules/gameState';
 import { EventBus } from './EventBus';
 
 export type GameSettings = {
     contrastLeft: number;
     contrastRight: number;
+    fellowEyeContrast?: number;
+    sessionElapsedMs?: number;
     speed: string;
     eyeConfig: string;
     glassesType: string;
 };
 
-export type GameResult = {
-    game: string;
-    timestamp: string;
-    duration_s: number;
-    caught: number;
-    total_spawned: number;
-    hit_rate: number;
-    contrast_left: number;
-    contrast_right: number;
-    speed: string;
-    eye_config: string;
-    level?: number;
-};
+export type GameResult = SessionResult;
 
-type GameEvents = {
-    'start-game': GameSettings;
+type CoreGameEvents = {
     'game-complete': { result: GameResult; settings: GameSettings };
     'game-exit': undefined;
-    'safety-timer-warning': { type: string };
-    'safety-timer-force-stop': undefined;
+    'safety-timer-warning': { type: string; canExtend?: boolean };
     'safety-extend': undefined;
     'safety-finish': undefined;
     'timer-tick': number;
     'current-scene-ready': Phaser.Scene;
     'toggle-pause': { source: string };
 };
+
+type GameEvents = CoreGameEvents & Record<StartEventName, GameSettings>;
 
 class TypedEventBus {
     private bus = EventBus; // Share the same emitter Phaser scenes use

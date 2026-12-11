@@ -3,10 +3,12 @@ import { ArrowLeft, Pause } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router';
 import { AppButton } from '@/components/AppButton';
-import { GAME_SCENE_MAP, START_EVENT_MAP } from '@/config/gameScenes';
+import { GAME_SCENE_MAP, getStartEvent } from '@/config/gameScenes';
 import { formatTime } from '@/lib/formatTime';
-import type { WellnessLevel } from '@/modules/wellnessCheck';
+import type { SessionResult } from '@/modules/gameState';
+import { shouldAlertDoctor, type WellnessLevel } from '@/modules/wellnessCheck';
 import { LandscapePrompt } from '../components/LandscapePrompt';
+import { MathGate } from '../components/MathGate';
 import { PhaserErrorBoundary } from '../components/PhaserErrorBoundary';
 import { PhaserLoadingScreen } from '../components/PhaserLoadingScreen';
 import { SafetyTimerBanner } from '../components/SafetyTimerBanner';
@@ -14,7 +16,7 @@ import { SessionSummaryCard } from '../components/SessionSummaryCard';
 import { WellnessPreCheck } from '../components/WellnessPreCheck';
 import { getGameById } from '../config/games';
 import { type IRefPhaserGame, PhaserGame } from '../game/PhaserGame';
-import { typedEventBus } from '../game/TypedEventBus';
+import { type GameSettings, typedEventBus } from '../game/TypedEventBus';
 import { t } from '../modules/i18n';
 import {
     addCachedSession,
@@ -25,15 +27,17 @@ import {
     computeSessionSummary,
     type SessionSummary,
 } from '../modules/sessionSummary';
+import { getDefaultSettings, saveDefaultSettings } from '../modules/storage';
 
 export function GamePage() {
     const location = useLocation();
     const navigate = useNavigate();
     const { gameId } = useParams();
-    const settings = location.state?.settings;
-    const [safetyWarning, setSafetyWarning] = useState<{ type: string } | null>(
-        null,
-    );
+    const settings = location.state?.settings as GameSettings | undefined;
+    const [safetyWarning, setSafetyWarning] = useState<{
+        type: string;
+        canExtend?: boolean;
+    } | null>(null);
     const [elapsedMs, setElapsedMs] = useState<number | null>(null);
     const phaserRef = useRef<IRefPhaserGame>(null);
 
@@ -45,6 +49,8 @@ export function GamePage() {
     const [wellnessLevel, setWellnessLevel] = useState<WellnessLevel | null>(
         null,
     );
+    const needsGate = shouldAlertDoctor(getCachedSessions());
+    const [gatePassed, setGatePassed] = useState(!needsGate);
 
     // Ref tracks wellness level for use inside effect closures without
     // adding it to the dependency array (avoids listener teardown/re-add
@@ -56,12 +62,12 @@ export function GamePage() {
 
     const currentGame = gameId ? getGameById(gameId) : undefined;
     const targetScene = GAME_SCENE_MAP[gameId ?? 'catcher'] ?? 'GameScene';
-    const startEvent = START_EVENT_MAP[gameId ?? 'catcher'] ?? 'start-game';
+    const startEvent = getStartEvent(gameId);
 
     useEffect(() => {
-        const handleComplete = ({ result, settings: s }: any) => {
+        const handleComplete = ({ result }: { result: SessionResult }) => {
             const level = wellnessRef.current;
-            const resultWithWellness = level
+            const resultWithWellness: SessionResult = level
                 ? {
                       ...result,
                       wellness: {
@@ -72,9 +78,16 @@ export function GamePage() {
                       },
                   }
                 : result;
-            const resultWithMode = {
+            if (typeof result.fellow_contrast_end === 'number') {
+                const currentSettings = getDefaultSettings();
+                saveDefaultSettings({
+                    ...currentSettings,
+                    fellowEyeContrast: result.fellow_contrast_end,
+                });
+            }
+            const resultWithMode: SessionResult = {
                 ...resultWithWellness,
-                mode: 'freeplay' as const,
+                mode: 'freeplay',
             };
             const sessions = getCachedSessions();
             const summaryData = computeSessionSummary(resultWithMode, sessions);
@@ -85,7 +98,7 @@ export function GamePage() {
         const handleExit = () => {
             navigate('/games');
         };
-        const handleWarning = (data: any) => {
+        const handleWarning = (data: { type: string; canExtend?: boolean }) => {
             setSafetyWarning(data);
         };
         const handleReady = (scene: Phaser.Scene) => {
@@ -94,6 +107,7 @@ export function GamePage() {
                 return;
             }
             setLoading(false);
+            if (!settings) return;
             // If wellness check already completed, start immediately.
             // Otherwise queue the start for when wellness is selected.
             if (wellnessRef.current !== null) {
@@ -156,6 +170,7 @@ export function GamePage() {
         >
             <header className="flex fixed top-0 left-0 right-0 z-50 items-center justify-between px-4 py-2 bg-[var(--bg)]/80 backdrop-blur">
                 <button
+                    type="button"
                     onClick={() => navigate(-1)}
                     className="text-[var(--text-secondary)] hover:text-[var(--accent)] text-base transition-colors"
                 >
@@ -163,6 +178,7 @@ export function GamePage() {
                 </button>
                 <div className="flex items-center gap-3">
                     <button
+                        type="button"
                         onClick={handlePause}
                         aria-label={t('game.pause')}
                         className="text-[var(--text-secondary)] hover:text-[var(--accent)] transition-colors p-1"
@@ -206,11 +222,13 @@ export function GamePage() {
             {safetyWarning && (
                 <SafetyTimerBanner
                     type={safetyWarning.type}
+                    canExtend={safetyWarning.canExtend ?? true}
                     onExtend={() => {
                         typedEventBus.emit('safety-extend');
                         setSafetyWarning(null);
                     }}
                     onFinish={() => {
+                        setSafetyWarning(null);
                         typedEventBus.emit('safety-finish');
                     }}
                 />
@@ -271,7 +289,18 @@ export function GamePage() {
                     </motion.div>
                 )}
             </AnimatePresence>
-            {wellnessLevel === null && (
+            {!gatePassed && (
+                <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[var(--bg)]/95 backdrop-blur-md">
+                    <p className="text-sm font-bold text-[var(--warning)] mb-4">
+                        {t('gate.required_adverse')}
+                    </p>
+                    <MathGate
+                        onPass={() => setGatePassed(true)}
+                        onCancel={() => navigate('/games')}
+                    />
+                </div>
+            )}
+            {gatePassed && wellnessLevel === null && (
                 <WellnessPreCheck
                     onSelect={handleWellnessSelect}
                     onSkipSession={() => navigate(-1)}

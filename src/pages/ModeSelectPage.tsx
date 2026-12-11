@@ -1,5 +1,5 @@
 import { Clock, Gamepad2, Target } from 'lucide-react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { MathGate } from '@/components/MathGate';
 import { SessionStepper } from '@/components/SessionStepper';
@@ -7,7 +7,10 @@ import { Card, CardContent } from '@/components/ui/card';
 import { WeeklyProgress } from '@/components/WeeklyProgress';
 import type { SessionResult } from '../modules/gameState';
 import { t } from '../modules/i18n';
-import { toLocalDateString } from '../modules/scheduleTracker';
+import {
+    getAllCompletedDays,
+    toLocalDateString,
+} from '../modules/scheduleTracker';
 import { getCachedSessions } from '../modules/sessionCache';
 import { generateSession } from '../modules/sessionEngine';
 import { getCalibration } from '../modules/storage';
@@ -28,16 +31,28 @@ export function ModeSelectPage() {
     const navigate = useNavigate();
     const sessions = getCachedSessions();
     const doctorAlert = shouldAlertDoctor(sessions);
-    const todayGames = generateSession(sessions);
+    const todayGames = useMemo(() => generateSession(sessions), [sessions]);
     const calibration = getCalibration();
     const protocol = getProtocol(calibration.age_group);
     const sessionMinutes = Math.round(protocol.sessionDurationMs / 60_000);
     const [showGate, setShowGate] = useState(false);
 
     const activeCourse = getActiveCourse();
-    const trainingSessions = sessions.filter((s) => s.mode === 'training');
+    const trainingSessions = useMemo(
+        () => sessions.filter((s) => s.mode !== 'freeplay'),
+        [sessions],
+    );
+    const courseCompletedDays = activeCourse
+        ? getAllCompletedDays(
+              trainingSessions.filter(
+                  (s) =>
+                      s.mode === 'training' &&
+                      s.timestamp >= activeCourse.startDate,
+              ),
+          ).length
+        : 0;
     const courseProgress = activeCourse
-        ? getCourseProgress(activeCourse, trainingSessions.length)
+        ? getCourseProgress(activeCourse, courseCompletedDays)
         : null;
     const todayDone = hasTodaySession(sessions);
 
@@ -45,7 +60,9 @@ export function ModeSelectPage() {
         if (doctorAlert) {
             setShowGate(true);
         } else {
-            navigate('/training/settings');
+            navigate('/training/settings', {
+                state: { sessionGames: todayGames },
+            });
         }
     };
 
@@ -125,7 +142,7 @@ export function ModeSelectPage() {
                             )}
 
                             {/* Adherence: WeeklyProgress + today's status */}
-                            <WeeklyProgress sessions={sessions} />
+                            <WeeklyProgress sessions={trainingSessions} />
 
                             <div className="text-sm text-center">
                                 {todayDone ? (
@@ -193,7 +210,12 @@ export function ModeSelectPage() {
                 <MathGate
                     onPass={() => {
                         setShowGate(false);
-                        navigate('/training/settings');
+                        navigate('/training/settings', {
+                            state: {
+                                sessionGames: todayGames,
+                                gatePassed: true,
+                            },
+                        });
                     }}
                     onCancel={() => setShowGate(false)}
                 />

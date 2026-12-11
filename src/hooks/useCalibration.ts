@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
+import type { GlassesType } from '../modules/glassesColors';
 import {
     type AmblyopiaType,
     type CalibrationData,
@@ -8,7 +9,7 @@ import {
 
 interface CalibrationOverrides {
     suppression_passed?: boolean;
-    glasses_type?: string;
+    glasses_type?: GlassesType;
     weak_eye?: 'left' | 'right';
     amblyopia_type?: AmblyopiaType;
 }
@@ -39,6 +40,10 @@ export function useCalibration() {
     }, []);
 
     const save = useCallback((overrides: CalibrationOverrides = {}) => {
+        if (overrides.suppression_passed !== undefined) {
+            setPassed(overrides.suppression_passed);
+            passedRef.current = overrides.suppression_passed;
+        }
         const current = getCalibration();
         const data: CalibrationData = {
             ...current,

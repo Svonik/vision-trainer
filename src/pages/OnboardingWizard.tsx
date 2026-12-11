@@ -8,6 +8,7 @@ import { GlassesTypeStep } from '../components/calibration/GlassesTypeStep';
 import { SuppressionTestStep } from '../components/calibration/SuppressionTestStep';
 import { WeakEyeStep } from '../components/calibration/WeakEyeStep';
 import { useCalibration } from '../hooks/useCalibration';
+import type { GlassesType } from '../modules/glassesColors';
 import {
     type AmblyopiaType,
     appendSuppressionHistory,
@@ -40,8 +41,11 @@ export function OnboardingWizard() {
     const [step, setStep] = useState<WizardStep>('disclaimer');
     const [direction, setDirection] = useState(1);
     const reducedMotion = useReducedMotion();
-    const [glassesType, setGlassesType] = useState<'red-cyan' | 'cyan-red'>(
-        'red-cyan',
+    const [glassesType, setGlassesType] = useState<GlassesType>(
+        () => getCalibration().glasses_type,
+    );
+    const [weakEye, setWeakEye] = useState<'left' | 'right'>(
+        () => getCalibration().weak_eye,
     );
     const [deepSuppressionWarning, setDeepSuppressionWarning] = useState(false);
     const {
@@ -79,16 +83,18 @@ export function OnboardingWizard() {
         setStep('weak_eye');
     };
 
-    const handleWeakEyeSelect = (weakEye: 'left' | 'right') => {
-        save({ weak_eye: weakEye });
+    const handleWeakEyeSelect = (selectedWeakEye: 'left' | 'right') => {
+        setWeakEye(selectedWeakEye);
+        save({ weak_eye: selectedWeakEye });
         setDirection(1);
         setStep('contrast');
     };
 
     const handleContrastComplete = (balancePoint: number) => {
-        const deepSuppression = balancePoint > 80;
+        const suppressionDepth = 100 - balancePoint;
+        const deepSuppression = suppressionDepth > 80;
         const suppressionResult = {
-            suppressionDepth: 100 - balancePoint,
+            suppressionDepth,
             balancePoint,
             timestamp: new Date().toISOString(),
         };
@@ -169,6 +175,7 @@ export function OnboardingWizard() {
                     {step === 'contrast' && !deepSuppressionWarning && (
                         <SuppressionTestStep
                             glassesType={glassesType}
+                            weakEye={weakEye}
                             onComplete={handleContrastComplete}
                         />
                     )}

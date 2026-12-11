@@ -46,15 +46,32 @@ export default class KnifeHitGameScene extends DichopticScene {
         this.safetyExtendHandler = () => {
             if (this.safetyTimer?.canExtend()) {
                 this.safetyTimer.extend();
+                this.safetyTimer.resume();
                 this.isPaused = false;
+                if (this.directionTimer) this.directionTimer.paused = false;
+                if (this.pauseOverlay) {
+                    this.pauseOverlay.forEach((el) => el.destroy());
+                    this.pauseOverlay = null;
+                }
+            }
+        };
+        this.reactPauseHandler = (data) => {
+            if (
+                data?.source === 'react' &&
+                this.safetyTimer &&
+                !this.countdownActive &&
+                !this.gameEnded
+            ) {
+                this.togglePause();
             }
         };
 
         EventBus.on('start-knifehit-game', this.startGameHandler);
         EventBus.on('safety-finish', this.safetyFinishHandler);
         EventBus.on('safety-extend', this.safetyExtendHandler);
+        EventBus.on('toggle-pause', this.reactPauseHandler);
 
-        this.events.on('shutdown', this.shutdown, this);
+        this.registerLifecycleCleanup(() => this.shutdown());
 
         EventBus.emit('current-scene-ready', this);
     }
@@ -78,19 +95,16 @@ export default class KnifeHitGameScene extends DichopticScene {
 
         // Fellow (strong) eye handicap belongs on the thrown/waiting knife
         // (knifeColor channel). Stuck knives are the amblyopic (weak) eye's
-        // target and keep a static scene-owned alpha — intentional per
-        // clinical protocol, not registered with the base class.
+        // target and MUST remain at 100% (1.0) per clinical protocol.
         this.knifeAlpha = this.fellowAlpha;
-        this.stuckAlpha =
-            (this.settings.eyeConfig === 'platform_left'
-                ? this.settings.contrastRight
-                : this.settings.contrastLeft) / 100;
+        this.stuckAlpha = 1.0;
         this.onFellowAlphaChange((alpha) => this.updateFellowEyeAlpha(alpha));
 
         // Level state
         this.level = 1;
         this.lives = LIVES_TOTAL;
         this.knivesStuck = 0;
+        this.totalKnivesStuck = 0;
 
         const speed = this.settings.speed || 'normal';
         this.baseRotationSpeed = ROTATION_SPEED[speed] || ROTATION_SPEED.normal;
@@ -147,11 +161,21 @@ export default class KnifeHitGameScene extends DichopticScene {
         pauseBtn.on('pointerup', () => this.togglePause());
 
         // ── Input ──
+        this.resumeGraceUntil = 0;
         this.input.on('pointerup', () => {
-            if (!this.isPaused) this.throwKnife();
+            if (
+                !this.isPaused &&
+                !this.countdownActive &&
+                this.time.now >= this.resumeGraceUntil
+            ) {
+                this.throwKnife();
+            }
         });
         this.spaceKey = this.input.keyboard.addKey(
             Phaser.Input.Keyboard.KeyCodes.SPACE,
+        );
+        this.escKey = this.input.keyboard.addKey(
+            Phaser.Input.Keyboard.KeyCodes.ESC,
         );
 
         // ── Safety timer ──
@@ -159,10 +183,23 @@ export default class KnifeHitGameScene extends DichopticScene {
         const protocol = getProtocol(calibration.age_group || '8-12');
         this.safetyTimer = createSafetyTimer({
             onWarning: () =>
-                EventBus.emit('safety-timer-warning', { type: 'warning' }),
-            onBreak: () =>
-                EventBus.emit('safety-timer-warning', { type: 'break' }),
+                EventBus.emit('safety-timer-warning', {
+                    type: 'warning',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                }),
+            onBreak: () => {
+                if (!this.isPaused) {
+                    this.isPaused = true;
+                    this.safetyTimer?.pause();
+                    if (this.directionTimer) this.directionTimer.paused = true;
+                }
+                EventBus.emit('safety-timer-warning', {
+                    type: 'break',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                });
+            },
             protocol,
+            initialElapsedMs: this.settings.sessionElapsedMs ?? 0,
         });
 
         this.isPaused = false;
@@ -171,7 +208,9 @@ export default class KnifeHitGameScene extends DichopticScene {
 
         // Tab blur -> auto-pause
         this.blurHandler = () => {
-            if (!this.isPaused) this.togglePause();
+            if (!this.isPaused && !this.countdownActive && !this.gameEnded) {
+                this.togglePause();
+            }
         };
         this.game.events.on('blur', this.blurHandler);
 
@@ -182,14 +221,19 @@ export default class KnifeHitGameScene extends DichopticScene {
             callbackScope: this,
             loop: true,
         });
+        this.directionTimer.paused = true;
 
         // Pre-place some knives on level 1
         this.placeInitialKnives(this.prePlacedCount);
 
         // Countdown then start
         this.isPaused = true;
+        this.countdownActive = true;
         GameVFX.countdown(this, ccx, ccy, () => {
+            this.countdownActive = false;
+            if (!this.scene.isActive()) return;
             this.isPaused = false;
+            if (this.directionTimer) this.directionTimer.paused = false;
             this.safetyTimer.start();
         });
     }
@@ -354,10 +398,10 @@ export default class KnifeHitGameScene extends DichopticScene {
     }
 
     onKnifeArrived() {
-        // The knife hits at the bottom of the circle (angle = 180 relative to current rotation)
-        // In our coordinate system, the impact angle in "target space" is the
-        // current target rotation + 180 (bottom).
-        const impactAngle = (((this.targetAngle + 180) % 360) + 360) % 360;
+        // Knife hits at screen angle 180 deg (bottom). Since redrawStuckKnives
+        // renders at displayAngle = sk.angle + this.targetAngle, solving
+        // sk.angle + this.targetAngle === 180 yields sk.angle = 180 - targetAngle.
+        const impactAngle = (((180 - this.targetAngle) % 360) + 360) % 360;
 
         // Check collision with all stuck knives
         const collision = this.stuckKnives.some((sk) => {
@@ -381,6 +425,7 @@ export default class KnifeHitGameScene extends DichopticScene {
             { angle: angleDeg, graphics: gfx },
         ];
         this.knivesStuck++;
+        this.totalKnivesStuck++;
 
         SynthSounds.hit();
 
@@ -545,8 +590,18 @@ export default class KnifeHitGameScene extends DichopticScene {
 
     // ── Update loop ───────────────────────────────────────────────────
     update(_time, delta) {
+        if (
+            this.escKey &&
+            Phaser.Input.Keyboard.JustDown(this.escKey) &&
+            !this.countdownActive
+        ) {
+            this.togglePause();
+            return;
+        }
         if (this.isPaused || this.gameEnded) return;
         if (!this.safetyTimer) return;
+
+        this.emitTimerTick(this.safetyTimer.getElapsedMs());
 
         // Space key to throw
         if (Phaser.Input.Keyboard.JustDown(this.spaceKey)) {
@@ -560,8 +615,8 @@ export default class KnifeHitGameScene extends DichopticScene {
             delta / 1000,
         );
 
-        // Rotate target
-        this.targetAngle += this.currentRotationSpeed;
+        // Rotate target (frame-rate independent: baseline 60fps = 16.667ms)
+        this.targetAngle += this.currentRotationSpeed * (delta / (1000 / 60));
 
         // Redraw stuck knives at new rotation
         this.redrawStuckKnives();
@@ -581,14 +636,10 @@ export default class KnifeHitGameScene extends DichopticScene {
 
     // ── Contrast engine callback ──────────────────────────────────────
     updateFellowEyeAlpha(alpha) {
-        // Fellow (strong) eye handicap belongs on the thrown/waiting knife
-        // (knifeColor channel). stuckKnives are the amblyopic (weak) eye's
-        // target and must stay at their own fixed alpha — writing to
-        // stuckAlpha here was an inversion of the clinical protocol.
-        // this.waitingKnife is redrawn from this.knifeAlpha on every throw
-        // (drawWaitingKnife/resetWaitingKnife), so updating the variable is
-        // enough to make the change visible on the next throw.
         this.knifeAlpha = alpha;
+        if (this.canThrow && !this.isThrowAnimating && this.waitingKnife) {
+            this.drawWaitingKnife();
+        }
     }
 
     // ── Pause ─────────────────────────────────────────────────────────
@@ -596,9 +647,12 @@ export default class KnifeHitGameScene extends DichopticScene {
         this.isPaused = !this.isPaused;
         if (this.isPaused) {
             this.safetyTimer.pause();
+            if (this.directionTimer) this.directionTimer.paused = true;
             this.showPauseMenu();
         } else {
+            this.resumeGraceUntil = this.time.now + 80;
             this.safetyTimer.resume();
+            if (this.directionTimer) this.directionTimer.paused = false;
             if (this.pauseOverlay) {
                 this.pauseOverlay.forEach((el) => el.destroy());
                 this.pauseOverlay = null;
@@ -612,18 +666,21 @@ export default class KnifeHitGameScene extends DichopticScene {
 
         const bg = this.add
             .rectangle(cx, cy, 300, 200, COLORS.BLACK, 0.85)
-            .setStrokeStyle(2, COLORS.GRAY);
+            .setStrokeStyle(2, COLORS.GRAY)
+            .setDepth(1000);
         const title = this.add
             .text(cx, cy - 50, t('game.pause'), {
                 fontSize: '24px',
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1001);
 
         const resumeBtn = this.add
             .rectangle(cx, cy + 10, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const resumeText = this.add
             .text(cx, cy + 10, t('game.resume'), {
@@ -631,12 +688,17 @@ export default class KnifeHitGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
-        resumeBtn.on('pointerup', () => this.togglePause());
+            .setOrigin(0.5)
+            .setDepth(1002);
+        resumeBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.togglePause();
+        });
 
         const quitBtn = this.add
             .rectangle(cx, cy + 60, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const quitText = this.add
             .text(cx, cy + 60, t('game.quit'), {
@@ -644,7 +706,8 @@ export default class KnifeHitGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1002);
         quitBtn.on('pointerup', () => this.endGame(false));
 
         this.pauseOverlay = [
@@ -670,12 +733,13 @@ export default class KnifeHitGameScene extends DichopticScene {
             game: 'knifehit',
             timestamp: new Date().toISOString(),
             duration_s: Math.round(this.safetyTimer.getElapsedMs() / 1000),
-            caught: this.knivesStuck,
+            caught: this.totalKnivesStuck,
             total_spawned: totalAttempts,
             hit_rate:
                 totalAttempts > 0
-                    ? Math.round((this.knivesStuck / totalAttempts) * 100) /
-                      100
+                    ? Math.round(
+                          (this.totalKnivesStuck / totalAttempts) * 100,
+                      ) / 100
                     : 0,
             contrast_left: this.settings.contrastLeft,
             contrast_right: this.settings.contrastRight,
@@ -696,6 +760,7 @@ export default class KnifeHitGameScene extends DichopticScene {
         EventBus.removeListener('start-knifehit-game', this.startGameHandler);
         EventBus.removeListener('safety-finish', this.safetyFinishHandler);
         EventBus.removeListener('safety-extend', this.safetyExtendHandler);
+        EventBus.removeListener('toggle-pause', this.reactPauseHandler);
         if (this.safetyTimer) this.safetyTimer.stop();
         if (this.blurHandler) this.game.events.off('blur', this.blurHandler);
         if (this.directionTimer) this.directionTimer.destroy();

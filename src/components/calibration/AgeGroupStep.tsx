@@ -16,8 +16,20 @@ function YoungChildIllustration() {
             aria-hidden="true"
         >
             {/* Simple star + circle — playful, young */}
-            <circle cx="60" cy="55" r="25" fill="var(--warning)" opacity="0.3" />
-            <circle cx="60" cy="55" r="15" fill="var(--warning)" opacity="0.5" />
+            <circle
+                cx="60"
+                cy="55"
+                r="25"
+                fill="var(--warning)"
+                opacity="0.3"
+            />
+            <circle
+                cx="60"
+                cy="55"
+                r="15"
+                fill="var(--warning)"
+                opacity="0.5"
+            />
             {/* Star */}
             <polygon
                 points="60,15 65,35 85,35 69,47 75,67 60,54 45,67 51,47 35,35 55,35"
@@ -26,8 +38,20 @@ function YoungChildIllustration() {
             />
             {/* Small circles — bubbles */}
             <circle cx="25" cy="30" r="5" fill="var(--accent)" opacity="0.4" />
-            <circle cx="95" cy="25" r="7" fill="var(--cyan-soft)" opacity="0.4" />
-            <circle cx="90" cy="75" r="4" fill="var(--red-soft)" opacity="0.3" />
+            <circle
+                cx="95"
+                cy="25"
+                r="7"
+                fill="var(--cyan-soft)"
+                opacity="0.4"
+            />
+            <circle
+                cx="90"
+                cy="75"
+                r="4"
+                fill="var(--red-soft)"
+                opacity="0.3"
+            />
         </svg>
     );
 }
@@ -73,7 +97,13 @@ function OlderChildIllustration() {
             />
             {/* Decorative elements */}
             <circle cx="20" cy="70" r="6" fill="var(--accent)" opacity="0.4" />
-            <circle cx="100" cy="30" r="5" fill="var(--warning)" opacity="0.4" />
+            <circle
+                cx="100"
+                cy="30"
+                r="5"
+                fill="var(--warning)"
+                opacity="0.4"
+            />
             <rect
                 x="88"
                 y="65"

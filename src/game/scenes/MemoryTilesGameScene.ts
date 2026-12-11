@@ -58,15 +58,31 @@ export default class MemoryTilesGameScene extends DichopticScene {
         this.safetyExtendHandler = () => {
             if (this.safetyTimer?.canExtend()) {
                 this.safetyTimer.extend();
+                this.safetyTimer.resume();
                 this.isPaused = false;
+                if (this.pauseOverlay) {
+                    this.pauseOverlay.forEach((el) => el.destroy());
+                    this.pauseOverlay = null;
+                }
+            }
+        };
+        this.reactPauseHandler = (data) => {
+            if (
+                data?.source === 'react' &&
+                this.safetyTimer &&
+                !this.countdownActive &&
+                !this.gameEnded
+            ) {
+                this.togglePause();
             }
         };
 
         EventBus.on('start-memorytiles-game', this.startGameHandler);
         EventBus.on('safety-finish', this.safetyFinishHandler);
         EventBus.on('safety-extend', this.safetyExtendHandler);
+        EventBus.on('toggle-pause', this.reactPauseHandler);
 
-        this.events.on('shutdown', this.shutdown, this);
+        this.registerLifecycleCleanup(() => this.shutdown());
 
         EventBus.emit('current-scene-ready', this);
     }
@@ -97,6 +113,7 @@ export default class MemoryTilesGameScene extends DichopticScene {
         this.cols = gridConfig.cols;
         this.rows = gridConfig.rows;
         this.totalPairs = (this.cols * this.rows) / 2;
+        this.tileSize = this.computeTileSize();
 
         // Frame
         GameVisuals.drawBgGrid(this, fx, fy, fw, fh);
@@ -104,6 +121,8 @@ export default class MemoryTilesGameScene extends DichopticScene {
 
         // Score / moves
         this.pairsMatched = 0;
+        this.totalPairsMatched = 0;
+        this.totalPairsSpawned = this.totalPairs;
         this.moves = 0;
         this.movesText = GameVisuals.scoreText(
             this,
@@ -136,25 +155,43 @@ export default class MemoryTilesGameScene extends DichopticScene {
         // Flip state
         this.flippedTiles = []; // indices of currently face-up (unmatched) tiles
         this.isLocked = true; // locked during preview
+        this.escKey = this.input.keyboard?.addKey(
+            Phaser.Input.Keyboard.KeyCodes.ESC,
+        );
 
         // Safety timer
         const calibration = getCalibration();
         const protocol = getProtocol(calibration.age_group || '8-12');
         this.safetyTimer = createSafetyTimer({
             onWarning: () =>
-                EventBus.emit('safety-timer-warning', { type: 'warning' }),
-            onBreak: () =>
-                EventBus.emit('safety-timer-warning', { type: 'break' }),
+                EventBus.emit('safety-timer-warning', {
+                    type: 'warning',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                }),
+            onBreak: () => {
+                if (!this.isPaused) {
+                    this.isPaused = true;
+                    this.safetyTimer?.pause();
+                }
+                EventBus.emit('safety-timer-warning', {
+                    type: 'break',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                });
+            },
             protocol,
+            initialElapsedMs: this.settings.sessionElapsedMs ?? 0,
         });
 
         this.isPaused = false;
+        this.countdownActive = true;
         this.pauseOverlay = null;
         this.gameEnded = false;
 
         // Tab blur → auto-pause (store reference for cleanup)
         this.blurHandler = () => {
-            if (!this.isPaused) this.togglePause();
+            if (!this.isPaused && !this.countdownActive && !this.gameEnded) {
+                this.togglePause();
+            }
         };
         this.game.events.on('blur', this.blurHandler);
 
@@ -164,15 +201,32 @@ export default class MemoryTilesGameScene extends DichopticScene {
         // Show all tiles face-up for PREVIEW_MS, then countdown, then start
         this.showAllTilesFaceUp();
         this.time.delayedCall(PREVIEW_MS, () => {
-            if (!this.scene.isActive()) return;
+            if (!this.scene.isActive() || this.gameEnded) return;
             this.hideAllTilesFaceDown();
             GameVFX.countdown(this, ccx, ccy, () => {
-                if (!this.scene.isActive()) return;
+                this.countdownActive = false;
+                if (!this.scene.isActive() || this.gameEnded) return;
                 this.isLocked = false;
-                this.input.setDefaultCursor('none');
                 this.safetyTimer.start();
             });
         });
+    }
+
+    computeTileSize() {
+        const availW = this.field.w - 32;
+        const availH = this.field.h - 76;
+        return Math.max(
+            24,
+            Math.min(
+                TILE_SIZE,
+                Math.floor(
+                    Math.min(
+                        (availW - (this.cols - 1) * TILE_GAP) / this.cols,
+                        (availH - (this.rows - 1) * TILE_GAP) / this.rows,
+                    ),
+                ),
+            ),
+        );
     }
 
     showAllTilesFaceUp() {
@@ -245,18 +299,18 @@ export default class MemoryTilesGameScene extends DichopticScene {
     }
 
     renderGrid() {
-        const gridW = this.cols * (TILE_SIZE + TILE_GAP) - TILE_GAP;
-        const gridH = this.rows * (TILE_SIZE + TILE_GAP) - TILE_GAP;
-        const startX =
-            this.field.x + (this.field.w - gridW) / 2 + TILE_SIZE / 2;
+        const tileSize = this.tileSize || TILE_SIZE;
+        const gridW = this.cols * (tileSize + TILE_GAP) - TILE_GAP;
+        const gridH = this.rows * (tileSize + TILE_GAP) - TILE_GAP;
+        const startX = this.field.x + (this.field.w - gridW) / 2 + tileSize / 2;
         const startY =
-            this.field.y + (this.field.h - gridH) / 2 + TILE_SIZE / 2 + 15;
+            this.field.y + (this.field.h - gridH) / 2 + tileSize / 2 + 15;
 
         for (let i = 0; i < this.tileData.length; i++) {
             const col = i % this.cols;
             const row = Math.floor(i / this.cols);
-            const tx = startX + col * (TILE_SIZE + TILE_GAP);
-            const ty = startY + row * (TILE_SIZE + TILE_GAP);
+            const tx = startX + col * (tileSize + TILE_GAP);
+            const ty = startY + row * (tileSize + TILE_GAP);
 
             const tileObj = this.createTileObject(tx, ty, i);
             this.tileObjects.push(tileObj);
@@ -264,20 +318,21 @@ export default class MemoryTilesGameScene extends DichopticScene {
     }
 
     createTileObject(tx, ty, index) {
+        const tileSize = this.tileSize || TILE_SIZE;
         // Subtle glow backdrop for each tile slot (drawn below back face)
         const tileGlow = this.add.graphics();
         tileGlow.fillStyle(COLORS.GRAY, 0.04);
         tileGlow.fillRoundedRect(
-            tx - TILE_SIZE / 2 - 4,
-            ty - TILE_SIZE / 2 - 4,
-            TILE_SIZE + 8,
-            TILE_SIZE + 8,
+            tx - tileSize / 2 - 4,
+            ty - tileSize / 2 - 4,
+            tileSize + 8,
+            tileSize + 8,
             8,
         );
 
         // Back face (gray, both eyes) — plain rect for setVisible/setStrokeStyle compatibility
         const back = this.add
-            .rectangle(tx, ty, TILE_SIZE - 4, TILE_SIZE - 4, COLORS.GRAY, 0.3)
+            .rectangle(tx, ty, tileSize - 4, tileSize - 4, COLORS.GRAY, 0.3)
             .setStrokeStyle(1, COLORS.GRAY);
 
         // Front face graphics (hidden until flipped)
@@ -286,10 +341,10 @@ export default class MemoryTilesGameScene extends DichopticScene {
 
         // Hit area for clicks
         const hitArea = this.add
-            .rectangle(tx, ty, TILE_SIZE - 4, TILE_SIZE - 4, 0x000000, 0)
+            .rectangle(tx, ty, tileSize - 4, tileSize - 4, 0x000000, 0)
             .setInteractive({ useHandCursor: true });
         hitArea.on('pointerup', () => {
-            if (!this.isPaused && !this.isLocked) {
+            if (!this.isPaused && !this.isLocked && !this.gameEnded) {
                 this.onTileClick(index);
             }
         });
@@ -311,7 +366,7 @@ export default class MemoryTilesGameScene extends DichopticScene {
             }
         });
 
-        return { back, front, hitArea, tx, ty };
+        return { tileGlow, back, front, hitArea, tx, ty };
     }
 
     drawSymbol(graphics, symbol, x, y, color, alpha) {
@@ -319,7 +374,7 @@ export default class MemoryTilesGameScene extends DichopticScene {
         graphics.fillStyle(color, alpha);
         graphics.lineStyle(2, color, alpha);
 
-        const s = TILE_SIZE * 0.3;
+        const s = (this.tileSize || TILE_SIZE) * 0.3;
 
         switch (symbol) {
             case 'circle':
@@ -447,6 +502,7 @@ export default class MemoryTilesGameScene extends DichopticScene {
             // Match!
             SynthSounds.score();
             this.pairsMatched++;
+            this.totalPairsMatched++;
 
             this.recordDichopticTrial(true);
             if (this.hud)
@@ -455,16 +511,17 @@ export default class MemoryTilesGameScene extends DichopticScene {
                 );
 
             // White flash on both tiles, then remove
+            const tileSize = this.tileSize || TILE_SIZE;
             this.time.delayedCall(120, () => {
-                if (!this.scene.isActive()) return;
+                if (!this.scene.isActive() || this.gameEnded) return;
                 [idxA, idxB].forEach((idx) => {
                     const obj = this.tileObjects[idx];
                     GameVFX.flash(
                         this,
                         obj.tx,
                         obj.ty,
-                        TILE_SIZE - 4,
-                        TILE_SIZE - 4,
+                        tileSize - 4,
+                        tileSize - 4,
                         200,
                     );
                     obj.front.setVisible(false);
@@ -510,6 +567,14 @@ export default class MemoryTilesGameScene extends DichopticScene {
         );
         EventBus.removeListener('safety-finish', this.safetyFinishHandler);
         EventBus.removeListener('safety-extend', this.safetyExtendHandler);
+        EventBus.removeListener('toggle-pause', this.reactPauseHandler);
+        for (const obj of this.tileObjects || []) {
+            obj.tileGlow?.destroy();
+            obj.back?.destroy();
+            obj.front?.destroy();
+            obj.hitArea?.destroy();
+        }
+        this.tileObjects = [];
         if (this.safetyTimer) this.safetyTimer.stop();
         if (this.blurHandler) this.game.events.off('blur', this.blurHandler);
         this.input.setDefaultCursor('default');
@@ -518,24 +583,31 @@ export default class MemoryTilesGameScene extends DichopticScene {
     update() {
         if (!this.safetyTimer) return;
         // ESC to toggle pause
-        if (this.escKey && Phaser.Input.Keyboard.JustDown(this.escKey)) {
+        if (
+            this.escKey &&
+            Phaser.Input.Keyboard.JustDown(this.escKey) &&
+            !this.countdownActive &&
+            !this.gameEnded
+        ) {
             this.togglePause();
             return;
         }
 
+        const elapsed = this.safetyTimer.getElapsedMs();
+        this.emitTimerTick(elapsed);
         // HUD update
         if (this.hud) {
             GameVisuals.updateHUD(
                 this.hud,
                 this.level,
-                this.safetyTimer.getElapsedMs(),
+                elapsed,
                 `★ ${this.pairsMatched}/${this.totalPairs}`,
             );
         }
     }
 
     updateFellowEyeAlpha(alpha) {
-        // Update tile back alpha for fellow eye
+        // Update tile alpha for fellow eye (including face-up preview/flipped tiles)
         this.alphaA = alpha;
     }
 
@@ -543,11 +615,9 @@ export default class MemoryTilesGameScene extends DichopticScene {
         this.isPaused = !this.isPaused;
         if (this.isPaused) {
             this.safetyTimer.pause();
-            this.input.setDefaultCursor('default');
             this.showPauseMenu();
         } else {
             this.safetyTimer.resume();
-            this.input.setDefaultCursor('none');
             if (this.pauseOverlay) {
                 this.pauseOverlay.forEach((el) => el.destroy());
                 this.pauseOverlay = null;
@@ -561,18 +631,22 @@ export default class MemoryTilesGameScene extends DichopticScene {
 
         const bg = this.add
             .rectangle(cx, cy, 300, 200, COLORS.BLACK, 0.85)
-            .setStrokeStyle(2, COLORS.GRAY);
+            .setStrokeStyle(2, COLORS.GRAY)
+            .setDepth(1000)
+            .setInteractive();
         const title = this.add
             .text(cx, cy - 50, t('game.pause'), {
                 fontSize: '24px',
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1001);
 
         const resumeBtn = this.add
             .rectangle(cx, cy + 10, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const resumeText = this.add
             .text(cx, cy + 10, t('game.resume'), {
@@ -580,12 +654,17 @@ export default class MemoryTilesGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
-        resumeBtn.on('pointerup', () => this.togglePause());
+            .setOrigin(0.5)
+            .setDepth(1002);
+        resumeBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.togglePause();
+        });
 
         const quitBtn = this.add
             .rectangle(cx, cy + 60, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const quitText = this.add
             .text(cx, cy + 60, t('game.quit'), {
@@ -593,8 +672,12 @@ export default class MemoryTilesGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
-        quitBtn.on('pointerup', () => this.endGame(false));
+            .setOrigin(0.5)
+            .setDepth(1002);
+        quitBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.endGame(false);
+        });
 
         this.pauseOverlay = [
             bg,
@@ -635,32 +718,39 @@ export default class MemoryTilesGameScene extends DichopticScene {
             hold: 1500,
             onComplete: () => {
                 levelText.destroy();
+                if (!this.scene.isActive() || this.gameEnded) return;
                 this.resetForNextLevel();
             },
         });
     }
 
     resetForNextLevel() {
-        // Destroy existing tile objects
+        // Destroy existing tile objects including glow backdrops
         for (const obj of this.tileObjects) {
+            obj.tileGlow?.destroy();
             obj.back.destroy();
             obj.front.destroy();
             obj.hitArea.destroy();
         }
         this.tileObjects = [];
 
-        // Increase grid: add one pair (bump cols if cols <= rows, else bump rows)
-        if (this.cols <= this.rows) {
+        // Increase grid up to 8x6 so tiles stay legible inside field
+        if (this.cols <= this.rows && this.cols < 8) {
             this.cols += 1;
-        } else {
+        } else if (this.rows < 6) {
             this.rows += 1;
+        } else if (this.cols < 8) {
+            this.cols += 1;
         }
         // Ensure total tiles remains even
         if ((this.cols * this.rows) % 2 !== 0) {
-            this.rows += 1;
+            if (this.rows < 6) this.rows += 1;
+            else this.cols = Math.max(4, this.cols - 1);
         }
 
+        this.tileSize = this.computeTileSize();
         this.totalPairs = (this.cols * this.rows) / 2;
+        this.totalPairsSpawned += this.totalPairs;
         this.pairsMatched = 0;
         this.flippedTiles = [];
         if (this.hud)
@@ -675,7 +765,7 @@ export default class MemoryTilesGameScene extends DichopticScene {
         // Show all face-up briefly, then flip down and unlock
         this.showAllTilesFaceUp();
         this.time.delayedCall(PREVIEW_MS, () => {
-            if (!this.scene.isActive()) return;
+            if (!this.scene.isActive() || this.gameEnded) return;
             this.hideAllTilesFaceDown();
             this.isLocked = false;
         });
@@ -685,18 +775,22 @@ export default class MemoryTilesGameScene extends DichopticScene {
         if (this.gameEnded) return;
         this.gameEnded = true;
 
-        this.safetyTimer.stop();
+        this.safetyTimer?.stop();
 
         const result = {
             game: 'memorytiles',
             timestamp: new Date().toISOString(),
-            duration_s: Math.round(this.safetyTimer.getElapsedMs() / 1000),
-            caught: this.pairsMatched,
-            total_spawned: this.totalPairs,
+            duration_s: Math.round(
+                (this.safetyTimer?.getElapsedMs() ?? 0) / 1000,
+            ),
+            caught: this.totalPairsMatched,
+            total_spawned: this.totalPairsSpawned,
             hit_rate:
-                this.totalPairs > 0
-                    ? Math.round((this.pairsMatched / this.totalPairs) * 100) /
-                      100
+                this.totalPairsSpawned > 0
+                    ? Math.round(
+                          (this.totalPairsMatched / this.totalPairsSpawned) *
+                              100,
+                      ) / 100
                     : 0,
             moves: this.moves,
             contrast_left: this.settings.contrastLeft,

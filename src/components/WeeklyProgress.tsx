@@ -3,6 +3,7 @@ import { t } from '@/modules/i18n';
 import {
     computeWeeklySchedule,
     getDayStatus,
+    parseLocalDate,
     toLocalDateString,
 } from '@/modules/scheduleTracker';
 
@@ -22,7 +23,7 @@ const DAY_KEYS = [
 
 function getWeekDates(weekStart: string): string[] {
     const dates: string[] = [];
-    const start = new Date(weekStart);
+    const start = parseLocalDate(weekStart);
     for (let i = 0; i < 7; i++) {
         const d = new Date(start);
         d.setDate(d.getDate() + i);

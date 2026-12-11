@@ -1,6 +1,7 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { SessionSummaryCard } from '../../src/components/SessionSummaryCard';
+import { getCachedSessions } from '../../src/modules/sessionCache';
 import type { SessionSummary } from '../../src/modules/sessionSummary';
 
 vi.mock('../../src/modules/sessionCache', () => ({
@@ -16,10 +17,10 @@ vi.mock('../../src/modules/therapyCourse', () => ({
     })),
 }));
 
-vi.mock('../../src/modules/wellnessCheck', () => ({
-    getConsecutiveAdverseCount: vi.fn(() => 0),
-    shouldAlertDoctor: vi.fn(() => false),
-}));
+vi.mock('../../src/modules/wellnessCheck', async () => {
+    const actual = await vi.importActual('../../src/modules/wellnessCheck');
+    return actual;
+});
 
 function makeSummary(contrastProgress: number): SessionSummary {
     return {
@@ -56,5 +57,84 @@ describe('SessionSummaryCard', () => {
             />,
         );
         expect(screen.getByText('71%')).toBeInTheDocument();
+    });
+
+    it('alerts doctor on 3rd consecutive adverse session when current session toggles eye strain', () => {
+        vi.mocked(getCachedSessions).mockReturnValue([
+            {
+                game: 'catcher',
+                timestamp: '2026-03-15T10:00:00Z',
+                duration_s: 300,
+                caught: 10,
+                total_spawned: 20,
+                hit_rate: 0.5,
+                contrast_left: 100,
+                contrast_right: 30,
+                speed: 'slow',
+                eye_config: 'platform_right',
+                wellness: {
+                    preSession: 'okay',
+                    postEyeStrain: true,
+                    postHeadache: false,
+                    timestamp: '2026-03-15T10:05:00Z',
+                },
+            },
+            {
+                game: 'catcher',
+                timestamp: '2026-03-16T10:00:00Z',
+                duration_s: 300,
+                caught: 10,
+                total_spawned: 20,
+                hit_rate: 0.5,
+                contrast_left: 100,
+                contrast_right: 30,
+                speed: 'slow',
+                eye_config: 'platform_right',
+                wellness: {
+                    preSession: 'okay',
+                    postEyeStrain: false,
+                    postHeadache: true,
+                    timestamp: '2026-03-16T10:05:00Z',
+                },
+            },
+            // Current session already appended with false/false before summary card opens
+            {
+                game: 'catcher',
+                timestamp: '2026-03-17T10:00:00Z',
+                duration_s: 300,
+                caught: 10,
+                total_spawned: 20,
+                hit_rate: 0.5,
+                contrast_left: 100,
+                contrast_right: 30,
+                speed: 'slow',
+                eye_config: 'platform_right',
+                wellness: {
+                    preSession: 'okay',
+                    postEyeStrain: false,
+                    postHeadache: false,
+                    timestamp: '2026-03-17T10:05:00Z',
+                },
+            },
+        ]);
+
+        render(
+            <SessionSummaryCard
+                summary={makeSummary(50)}
+                onContinue={vi.fn()}
+            />,
+        );
+
+        expect(
+            screen.queryByText(/рекомендуем обратиться к врачу/i),
+        ).not.toBeInTheDocument();
+
+        // Click first "Да" button (postEyeStrain)
+        const yesButtons = screen.getAllByRole('button', { name: 'Да' });
+        fireEvent.click(yesButtons[0]);
+
+        expect(
+            screen.getByText(/рекомендуем обратиться к врачу/i),
+        ).toBeInTheDocument();
     });
 });

@@ -57,7 +57,6 @@ export function resolveChannelColors(
     return { crosshairColor: fellowColor, moleColor: amblyopicColor };
 }
 
-
 export default class WhackMoleGameScene extends DichopticScene {
     constructor() {
         super('WhackMoleGameScene');
@@ -76,15 +75,31 @@ export default class WhackMoleGameScene extends DichopticScene {
         this.safetyExtendHandler = () => {
             if (this.safetyTimer?.canExtend()) {
                 this.safetyTimer.extend();
+                this.safetyTimer.resume();
                 this.isPaused = false;
+                if (this.pauseOverlay) {
+                    this.pauseOverlay.forEach((el) => el.destroy());
+                    this.pauseOverlay = null;
+                }
+            }
+        };
+        this.reactPauseHandler = (data) => {
+            if (
+                data?.source === 'react' &&
+                this.safetyTimer &&
+                !this.countdownActive &&
+                !this.gameEnded
+            ) {
+                this.togglePause();
             }
         };
 
         EventBus.on('start-whackmole-game', this.startGameHandler);
         EventBus.on('safety-finish', this.safetyFinishHandler);
         EventBus.on('safety-extend', this.safetyExtendHandler);
+        EventBus.on('toggle-pause', this.reactPauseHandler);
 
-        this.events.on('shutdown', this.shutdown, this);
+        this.registerLifecycleCleanup(() => this.shutdown());
 
         EventBus.emit('current-scene-ready', this);
     }
@@ -135,7 +150,9 @@ export default class WhackMoleGameScene extends DichopticScene {
 
         // Score tracking
         this.hits = 0;
+        this.totalHits = 0;
         this.totalSpawned = 0;
+        this.resumeGraceUntil = 0;
 
         // HUD
         this.hud = GameVisuals.createHUD(this, this.field);
@@ -169,20 +186,39 @@ export default class WhackMoleGameScene extends DichopticScene {
             }
         });
         this.input.on('pointerup', (pointer) => {
-            if (!this.isPaused) {
+            if (
+                !this.isPaused &&
+                !this.countdownActive &&
+                this.time.now >= this.resumeGraceUntil
+            ) {
                 this.tryHitMole(pointer.x, pointer.y);
             }
         });
+        this.escKey =
+            this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.ESC) ||
+            null;
 
         // Safety timer
         const calibration = getCalibration();
         const protocol = getProtocol(calibration.age_group || '8-12');
         this.safetyTimer = createSafetyTimer({
             onWarning: () =>
-                EventBus.emit('safety-timer-warning', { type: 'warning' }),
-            onBreak: () =>
-                EventBus.emit('safety-timer-warning', { type: 'break' }),
+                EventBus.emit('safety-timer-warning', {
+                    type: 'warning',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                }),
+            onBreak: () => {
+                if (!this.isPaused) {
+                    this.isPaused = true;
+                    this.safetyTimer?.pause();
+                }
+                EventBus.emit('safety-timer-warning', {
+                    type: 'break',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                });
+            },
             protocol,
+            initialElapsedMs: this.settings.sessionElapsedMs ?? 0,
         });
 
         this.isPaused = false;
@@ -192,13 +228,18 @@ export default class WhackMoleGameScene extends DichopticScene {
 
         // Tab blur -> auto-pause
         this.blurHandler = () => {
-            if (!this.isPaused) this.togglePause();
+            if (!this.isPaused && !this.countdownActive && !this.gameEnded) {
+                this.togglePause();
+            }
         };
         this.game.events.on('blur', this.blurHandler);
 
         // Countdown, then start
         this.isPaused = true;
+        this.countdownActive = true;
         GameVFX.countdown(this, ccx, ccy, () => {
+            this.countdownActive = false;
+            if (!this.scene.isActive()) return;
             this.isPaused = false;
             this.input.setDefaultCursor('none');
             this.safetyTimer.start();
@@ -326,11 +367,10 @@ export default class WhackMoleGameScene extends DichopticScene {
             Math.min(this.moleAlpha * 1.3, 1),
         );
 
-        // Eyes (gray, both eyes — always visible)
-        const eyeL = this.add.circle(-7, -5, 3.5, COLORS.BLACK, 0.85);
-        const eyeR = this.add.circle(7, -5, 3.5, COLORS.BLACK, 0.85);
-        // Nose (gray)
-        const nose = this.add.circle(0, 3, 2.5, COLORS.GRAY, 0.5);
+        // Eyes & nose strictly on mole/black channel (no gray binocular leak)
+        const eyeL = this.add.circle(-7, -5, 3.5, COLORS.BLACK, 0.9);
+        const eyeR = this.add.circle(7, -5, 3.5, COLORS.BLACK, 0.9);
+        const nose = this.add.circle(0, 3, 2.5, this.moleColor, 0.65);
 
         container.add([glowOuter, glowMid, body, highlight, eyeL, eyeR, nose]);
 
@@ -395,6 +435,9 @@ export default class WhackMoleGameScene extends DichopticScene {
                 // carries the strong-eye marker (fusion required to see it).
                 if (isValidHit(m.hasMarker, dist, hitRadius)) {
                     this.hitMole(i);
+                } else {
+                    SynthSounds.miss();
+                    this.recordDichopticTrial(false);
                 }
                 return;
             }
@@ -430,6 +473,7 @@ export default class WhackMoleGameScene extends DichopticScene {
         this.ensureMarkedHole();
 
         this.hits++;
+        this.totalHits++;
         if (this.hud)
             this.hud.scoreText.setText(`\u2605 ${this.hits}/${WIN_COUNT}`);
 
@@ -468,16 +512,26 @@ export default class WhackMoleGameScene extends DichopticScene {
         EventBus.removeListener('start-whackmole-game', this.startGameHandler);
         EventBus.removeListener('safety-finish', this.safetyFinishHandler);
         EventBus.removeListener('safety-extend', this.safetyExtendHandler);
+        EventBus.removeListener('toggle-pause', this.reactPauseHandler);
         if (this.safetyTimer) this.safetyTimer.stop();
         if (this.blurHandler) this.game.events.off('blur', this.blurHandler);
         this.input.setDefaultCursor('default');
     }
 
     update(_time, _delta) {
+        if (
+            this.escKey &&
+            Phaser.Input.Keyboard.JustDown(this.escKey) &&
+            !this.countdownActive
+        ) {
+            this.togglePause();
+            return;
+        }
         if (this.isPaused || this.gameEnded) return;
         if (!this.safetyTimer) return;
 
         const now = this.safetyTimer.getElapsedMs();
+        this.emitTimerTick(now);
 
         // Check mole lifespans
         for (let i = this.moles.length - 1; i >= 0; i--) {
@@ -508,7 +562,6 @@ export default class WhackMoleGameScene extends DichopticScene {
         }
     }
 
-
     togglePause() {
         this.isPaused = !this.isPaused;
         if (this.isPaused) {
@@ -516,6 +569,7 @@ export default class WhackMoleGameScene extends DichopticScene {
             this.input.setDefaultCursor('default');
             this.showPauseMenu();
         } else {
+            this.resumeGraceUntil = this.time.now + 80;
             this.safetyTimer.resume();
             this.input.setDefaultCursor('none');
             if (this.pauseOverlay) {
@@ -531,18 +585,21 @@ export default class WhackMoleGameScene extends DichopticScene {
 
         const bg = this.add
             .rectangle(cx, cy, 300, 200, COLORS.BLACK, 0.85)
-            .setStrokeStyle(2, COLORS.GRAY);
+            .setStrokeStyle(2, COLORS.GRAY)
+            .setDepth(1000);
         const title = this.add
             .text(cx, cy - 50, t('game.pause'), {
                 fontSize: '24px',
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1001);
 
         const resumeBtn = this.add
             .rectangle(cx, cy + 10, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const resumeText = this.add
             .text(cx, cy + 10, t('game.resume'), {
@@ -550,12 +607,17 @@ export default class WhackMoleGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
-        resumeBtn.on('pointerup', () => this.togglePause());
+            .setOrigin(0.5)
+            .setDepth(1002);
+        resumeBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.togglePause();
+        });
 
         const quitBtn = this.add
             .rectangle(cx, cy + 60, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const quitText = this.add
             .text(cx, cy + 60, t('game.quit'), {
@@ -563,7 +625,8 @@ export default class WhackMoleGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1002);
         quitBtn.on('pointerup', () => this.endGame(false));
 
         this.pauseOverlay = [
@@ -579,6 +642,7 @@ export default class WhackMoleGameScene extends DichopticScene {
     nextLevel() {
         this.level++;
         this.isPaused = true;
+        this.safetyTimer.pause();
 
         const cx = this.field.x + this.field.w / 2;
         const cy = this.field.y + this.field.h / 2;
@@ -611,6 +675,7 @@ export default class WhackMoleGameScene extends DichopticScene {
             onComplete: () => {
                 levelText.destroy();
                 this.isPaused = false;
+                this.safetyTimer.resume();
                 this.resetForNextLevel();
             },
         });
@@ -640,11 +705,12 @@ export default class WhackMoleGameScene extends DichopticScene {
             game: 'whackmole',
             timestamp: new Date().toISOString(),
             duration_s: Math.round(this.safetyTimer.getElapsedMs() / 1000),
-            caught: this.hits,
+            caught: this.totalHits,
             total_spawned: this.totalSpawned,
             hit_rate:
                 this.totalSpawned > 0
-                    ? Math.round((this.hits / this.totalSpawned) * 100) / 100
+                    ? Math.round((this.totalHits / this.totalSpawned) * 100) /
+                      100
                     : 0,
             contrast_left: this.settings.contrastLeft,
             contrast_right: this.settings.contrastRight,

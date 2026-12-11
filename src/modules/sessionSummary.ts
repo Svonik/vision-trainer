@@ -1,6 +1,6 @@
 import { CLINICAL_CONTRAST } from './constants';
 import type { SessionResult } from './gameState';
-import { toLocalDateString } from './scheduleTracker';
+import { parseLocalDate, toLocalDateString } from './scheduleTracker';
 
 export interface SessionSummary {
     readonly stars: 1 | 2 | 3;
@@ -27,12 +27,15 @@ function computeStreakDays(allTimestamps: readonly string[]): number {
         .reverse();
 
     const today = toLocalDateString();
-    if (uniqueDays[0] !== today) return 0;
+    const yesterdayDate = new Date();
+    yesterdayDate.setDate(yesterdayDate.getDate() - 1);
+    const yesterday = toLocalDateString(yesterdayDate);
+    if (uniqueDays[0] !== today && uniqueDays[0] !== yesterday) return 0;
 
     let streak = 1;
     for (let i = 1; i < uniqueDays.length; i++) {
-        const current = new Date(uniqueDays[i - 1]);
-        const prev = new Date(uniqueDays[i]);
+        const current = parseLocalDate(uniqueDays[i - 1]);
+        const prev = parseLocalDate(uniqueDays[i]);
         const diffDays =
             (current.getTime() - prev.getTime()) / (1000 * 60 * 60 * 24);
         if (Math.round(diffDays) === 1) {
@@ -66,10 +69,11 @@ export function computeSessionSummary(
         currentResult.fellow_contrast_end ?? CLINICAL_CONTRAST.FELLOW_INITIAL;
     const range =
         CLINICAL_CONTRAST.FELLOW_CEILING - CLINICAL_CONTRAST.FELLOW_FLOOR;
-    const contrastProgress =
+    const rawContrastProgress =
         range > 0
             ? ((fellowEnd - CLINICAL_CONTRAST.FELLOW_FLOOR) / range) * 100
             : 0;
+    const contrastProgress = Math.min(100, Math.max(0, rawContrastProgress));
 
     const totalSeconds = allIncludingCurrent.reduce(
         (sum, s) => sum + s.duration_s,

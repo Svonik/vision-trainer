@@ -59,7 +59,6 @@ export function resolveChannelColors(
     return { crosshairColor: fellowColor, targetColor: amblyopicColor };
 }
 
-
 export default class ShootingGalleryGameScene extends DichopticScene {
     constructor() {
         super('ShootingGalleryGameScene');
@@ -78,15 +77,31 @@ export default class ShootingGalleryGameScene extends DichopticScene {
         this.safetyExtendHandler = () => {
             if (this.safetyTimer?.canExtend()) {
                 this.safetyTimer.extend();
+                this.safetyTimer.resume();
                 this.isPaused = false;
+                if (this.pauseOverlay) {
+                    this.pauseOverlay.forEach((el) => el.destroy());
+                    this.pauseOverlay = null;
+                }
+            }
+        };
+        this.reactPauseHandler = (data) => {
+            if (
+                data?.source === 'react' &&
+                this.safetyTimer &&
+                !this.countdownActive &&
+                !this.gameEnded
+            ) {
+                this.togglePause();
             }
         };
 
         EventBus.on('start-shootinggallery-game', this.startGameHandler);
         EventBus.on('safety-finish', this.safetyFinishHandler);
         EventBus.on('safety-extend', this.safetyExtendHandler);
+        EventBus.on('toggle-pause', this.reactPauseHandler);
 
-        this.events.on('shutdown', this.shutdown, this);
+        this.registerLifecycleCleanup(() => this.shutdown());
 
         EventBus.emit('current-scene-ready', this);
     }
@@ -185,6 +200,7 @@ export default class ShootingGalleryGameScene extends DichopticScene {
         });
 
         // Input: mouse move updates crosshair, click shoots
+        this.resumeGraceUntil = 0;
         this.input.on('pointermove', (pointer) => {
             if (!this.isPaused) {
                 this.crosshairPosition = { x: pointer.x, y: pointer.y };
@@ -192,20 +208,39 @@ export default class ShootingGalleryGameScene extends DichopticScene {
             }
         });
         this.input.on('pointerup', (pointer) => {
-            if (!this.isPaused) {
+            if (
+                !this.isPaused &&
+                !this.countdownActive &&
+                this.time.now >= this.resumeGraceUntil
+            ) {
                 this.shoot(pointer.x, pointer.y);
             }
         });
+        this.escKey =
+            this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.ESC) ||
+            null;
 
         // Safety timer
         const calibration = getCalibration();
         const protocol = getProtocol(calibration.age_group || '8-12');
         this.safetyTimer = createSafetyTimer({
             onWarning: () =>
-                EventBus.emit('safety-timer-warning', { type: 'warning' }),
-            onBreak: () =>
-                EventBus.emit('safety-timer-warning', { type: 'break' }),
+                EventBus.emit('safety-timer-warning', {
+                    type: 'warning',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                }),
+            onBreak: () => {
+                if (!this.isPaused) {
+                    this.isPaused = true;
+                    this.safetyTimer?.pause();
+                }
+                EventBus.emit('safety-timer-warning', {
+                    type: 'break',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                });
+            },
             protocol,
+            initialElapsedMs: this.settings.sessionElapsedMs ?? 0,
         });
 
         this.isPaused = false;
@@ -214,13 +249,18 @@ export default class ShootingGalleryGameScene extends DichopticScene {
 
         // Tab blur -> auto-pause
         this.blurHandler = () => {
-            if (!this.isPaused) this.togglePause();
+            if (!this.isPaused && !this.countdownActive && !this.gameEnded) {
+                this.togglePause();
+            }
         };
         this.game.events.on('blur', this.blurHandler);
 
         // Countdown then start
         this.isPaused = true;
+        this.countdownActive = true;
         GameVFX.countdown(this, ccx, ccy, () => {
+            this.countdownActive = false;
+            if (!this.scene.isActive()) return;
             this.isPaused = false;
             this.input.setDefaultCursor('none');
             this.safetyTimer.start();
@@ -348,16 +388,18 @@ export default class ShootingGalleryGameScene extends DichopticScene {
             this.targetAlpha,
         );
 
-        // Points label inside (gray, both eyes)
+        // Points label inside (strictly amblyopic channel — closes gray text leak)
+        const targetHex =
+            this.targetColor === COLORS.RED ? COLORS.RED_HEX : COLORS.CYAN_HEX;
         const label = this.add
             .text(startX, laneY, `${ttype.points}`, {
                 fontSize: `${Math.max(10, radius)}px`,
-                color: COLORS.GRAY_HEX,
+                color: targetHex,
                 fontFamily: 'Arial, sans-serif',
                 fontStyle: 'bold',
             })
             .setOrigin(0.5)
-            .setAlpha(0.6);
+            .setAlpha(0.85);
 
         const entry = {
             visual,
@@ -489,13 +531,21 @@ export default class ShootingGalleryGameScene extends DichopticScene {
         }
     }
 
-
     // --- Update loop ---
     update(_time, delta) {
+        if (
+            this.escKey &&
+            Phaser.Input.Keyboard.JustDown(this.escKey) &&
+            !this.countdownActive
+        ) {
+            this.togglePause();
+            return;
+        }
         if (this.isPaused) return;
         if (!this.safetyTimer) return;
 
         const elapsed = this.safetyTimer.getElapsedMs();
+        this.emitTimerTick(elapsed);
 
         // Spawn targets at intervals
         if (
@@ -549,6 +599,7 @@ export default class ShootingGalleryGameScene extends DichopticScene {
             this.input.setDefaultCursor('default');
             this.showPauseMenu();
         } else {
+            this.resumeGraceUntil = this.time.now + 80;
             this.safetyTimer.resume();
             this.input.setDefaultCursor('none');
             if (this.pauseOverlay) {
@@ -564,18 +615,21 @@ export default class ShootingGalleryGameScene extends DichopticScene {
 
         const bg = this.add
             .rectangle(cx, cy, 300, 200, COLORS.BLACK, 0.85)
-            .setStrokeStyle(2, COLORS.GRAY);
+            .setStrokeStyle(2, COLORS.GRAY)
+            .setDepth(1000);
         const title = this.add
             .text(cx, cy - 50, t('game.pause'), {
                 fontSize: '24px',
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1001);
 
         const resumeBtn = this.add
             .rectangle(cx, cy + 10, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const resumeText = this.add
             .text(cx, cy + 10, t('game.resume'), {
@@ -583,12 +637,17 @@ export default class ShootingGalleryGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
-        resumeBtn.on('pointerup', () => this.togglePause());
+            .setOrigin(0.5)
+            .setDepth(1002);
+        resumeBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.togglePause();
+        });
 
         const quitBtn = this.add
             .rectangle(cx, cy + 60, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const quitText = this.add
             .text(cx, cy + 60, t('game.quit'), {
@@ -596,7 +655,8 @@ export default class ShootingGalleryGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1002);
         quitBtn.on('pointerup', () => this.endGame(false));
 
         this.pauseOverlay = [
@@ -701,6 +761,7 @@ export default class ShootingGalleryGameScene extends DichopticScene {
         );
         EventBus.removeListener('safety-finish', this.safetyFinishHandler);
         EventBus.removeListener('safety-extend', this.safetyExtendHandler);
+        EventBus.removeListener('toggle-pause', this.reactPauseHandler);
         if (this.safetyTimer) this.safetyTimer.stop();
         if (this.blurHandler) this.game.events.off('blur', this.blurHandler);
         this.input.setDefaultCursor('default');

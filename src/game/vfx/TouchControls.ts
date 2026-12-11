@@ -30,11 +30,17 @@ export const TouchControls = {
     ) => {
         if (!TouchControls.hasTouch(scene)) return null;
 
-        const baseX = field.x + 70;
-        const baseY = field.y + field.h - 70;
+        const s = BTN_SIZE + BTN_GAP;
+        const baseX = field.x + s + BTN_SIZE / 2 + 8;
+        const baseY = field.y + field.h - s - BTN_SIZE / 2 - 8;
+
+        const markTouch = (pointer) => {
+            scene._touchConsumedAt = scene.time?.now ?? Date.now();
+            pointer?.event?.stopPropagation?.();
+        };
 
         const makeBtn = (x: number, y: number, label: string): TouchButton => {
-            const bg = scene.add.graphics();
+            const bg = scene.add.graphics().setDepth(900);
             bg.fillStyle(BTN_COLOR, BTN_ALPHA);
             bg.fillRoundedRect(
                 x - BTN_SIZE / 2,
@@ -51,10 +57,12 @@ export const TouchControls = {
                     fontFamily: 'Arial',
                 })
                 .setOrigin(0.5)
-                .setAlpha(0.5);
+                .setAlpha(0.5)
+                .setDepth(901);
 
             const hitArea = scene.add
                 .rectangle(x, y, BTN_SIZE, BTN_SIZE, 0x000000, 0)
+                .setDepth(902)
                 .setInteractive();
 
             const btn: TouchButton = {
@@ -64,7 +72,8 @@ export const TouchControls = {
                 isDown: false,
             };
 
-            hitArea.on('pointerdown', () => {
+            hitArea.on('pointerdown', (pointer) => {
+                markTouch(pointer);
                 btn.isDown = true;
                 bg.clear();
                 bg.fillStyle(BTN_COLOR, BTN_ALPHA_PRESSED);
@@ -77,7 +86,8 @@ export const TouchControls = {
                 );
             });
 
-            hitArea.on('pointerup', () => {
+            hitArea.on('pointerup', (pointer) => {
+                markTouch(pointer);
                 btn.isDown = false;
                 bg.clear();
                 bg.fillStyle(BTN_COLOR, BTN_ALPHA);
@@ -106,7 +116,6 @@ export const TouchControls = {
             return btn;
         };
 
-        const s = BTN_SIZE + BTN_GAP;
         return {
             left: makeBtn(baseX - s, baseY, '◀'),
             up: makeBtn(baseX, baseY - s, '▲'),
@@ -129,7 +138,7 @@ export const TouchControls = {
         const y = field.y + field.h - 70;
         const size = 70;
 
-        const bg = scene.add.graphics();
+        const bg = scene.add.graphics().setDepth(900);
         bg.fillStyle(BTN_COLOR, BTN_ALPHA);
         bg.fillCircle(x, y, size / 2);
 
@@ -140,21 +149,27 @@ export const TouchControls = {
                 fontFamily: 'Arial',
             })
             .setOrigin(0.5)
-            .setAlpha(0.5);
+            .setAlpha(0.5)
+            .setDepth(901);
 
         const hitArea = scene.add
             .circle(x, y, size / 2, 0x000000, 0)
+            .setDepth(902)
             .setInteractive();
 
         const btn: TouchButton = { bg, label: text, hitArea, isDown: false };
 
-        hitArea.on('pointerdown', () => {
+        hitArea.on('pointerdown', (pointer) => {
+            scene._touchConsumedAt = scene.time?.now ?? Date.now();
+            pointer?.event?.stopPropagation?.();
             btn.isDown = true;
             bg.clear();
             bg.fillStyle(BTN_COLOR, BTN_ALPHA_PRESSED);
             bg.fillCircle(x, y, size / 2);
         });
-        hitArea.on('pointerup', () => {
+        hitArea.on('pointerup', (pointer) => {
+            scene._touchConsumedAt = scene.time?.now ?? Date.now();
+            pointer?.event?.stopPropagation?.();
             btn.isDown = false;
             bg.clear();
             bg.fillStyle(BTN_COLOR, BTN_ALPHA);
@@ -180,11 +195,16 @@ export const TouchControls = {
         if (!TouchControls.hasTouch(scene)) return null;
 
         const y = field.y + field.h - 50;
-        const leftX = field.x + 50;
-        const rightX = field.x + field.w - 50;
+        const leftX = field.x + 56;
+        const rightX = field.x + 146;
+
+        const markTouch = (pointer) => {
+            scene._touchConsumedAt = scene.time?.now ?? Date.now();
+            pointer?.event?.stopPropagation?.();
+        };
 
         const makeBtn = (x: number, label: string): TouchButton => {
-            const bg = scene.add.graphics();
+            const bg = scene.add.graphics().setDepth(900);
             bg.fillStyle(BTN_COLOR, BTN_ALPHA);
             bg.fillRoundedRect(x - 35, y - 30, 70, 60, 10);
 
@@ -195,10 +215,12 @@ export const TouchControls = {
                     fontFamily: 'Arial',
                 })
                 .setOrigin(0.5)
-                .setAlpha(0.5);
+                .setAlpha(0.5)
+                .setDepth(901);
 
             const hitArea = scene.add
                 .rectangle(x, y, 70, 60, 0x000000, 0)
+                .setDepth(902)
                 .setInteractive();
             const btn: TouchButton = {
                 bg,
@@ -207,13 +229,15 @@ export const TouchControls = {
                 isDown: false,
             };
 
-            hitArea.on('pointerdown', () => {
+            hitArea.on('pointerdown', (pointer) => {
+                markTouch(pointer);
                 btn.isDown = true;
                 bg.clear();
                 bg.fillStyle(BTN_COLOR, BTN_ALPHA_PRESSED);
                 bg.fillRoundedRect(x - 35, y - 30, 70, 60, 10);
             });
-            hitArea.on('pointerup', () => {
+            hitArea.on('pointerup', (pointer) => {
+                markTouch(pointer);
                 btn.isDown = false;
                 bg.clear();
                 bg.fillStyle(BTN_COLOR, BTN_ALPHA);

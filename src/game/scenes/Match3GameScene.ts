@@ -65,15 +65,31 @@ export default class Match3GameScene extends DichopticScene {
         this.safetyExtendHandler = () => {
             if (this.safetyTimer?.canExtend()) {
                 this.safetyTimer.extend();
+                this.safetyTimer.resume();
                 this.isPaused = false;
+                if (this.pauseOverlay) {
+                    this.pauseOverlay.forEach((el) => el.destroy());
+                    this.pauseOverlay = null;
+                }
+            }
+        };
+        this.reactPauseHandler = (data) => {
+            if (
+                data?.source === 'react' &&
+                this.safetyTimer &&
+                !this.countdownActive &&
+                !this.gameEnded
+            ) {
+                this.togglePause();
             }
         };
 
         EventBus.on('start-match3-game', this.startGameHandler);
         EventBus.on('safety-finish', this.safetyFinishHandler);
         EventBus.on('safety-extend', this.safetyExtendHandler);
+        EventBus.on('toggle-pause', this.reactPauseHandler);
 
-        this.events.on('shutdown', this.shutdown, this);
+        this.registerLifecycleCleanup(() => this.shutdown());
 
         EventBus.emit('current-scene-ready', this);
     }
@@ -139,14 +155,21 @@ export default class Match3GameScene extends DichopticScene {
         this.selectedCell = null; // CellPos | null
         this.isLocked = true;
         this.isPaused = false;
+        this.countdownActive = true;
         this.pauseOverlay = null;
         this.gameEnded = false;
+        this.escKey = this.input.keyboard?.addKey(
+            Phaser.Input.Keyboard.KeyCodes.ESC,
+        );
 
         this.initGrid();
         this.renderAllGems();
 
-        // Remove initial matches silently
+        // Remove initial matches silently and ensure at least one valid cross-channel swap exists
         this.resolveInitialMatches();
+        if (!this.hasAnyValidCrossChannelSwap()) {
+            this.reshuffleBoard();
+        }
 
         // Redraw colorA (fellow-eye) gems whenever the clinical contrast steps.
         this.onFellowAlphaChange((alpha) => {
@@ -159,15 +182,29 @@ export default class Match3GameScene extends DichopticScene {
         const protocol = getProtocol(calibration.age_group || '8-12');
         this.safetyTimer = createSafetyTimer({
             onWarning: () =>
-                EventBus.emit('safety-timer-warning', { type: 'warning' }),
-            onBreak: () =>
-                EventBus.emit('safety-timer-warning', { type: 'break' }),
+                EventBus.emit('safety-timer-warning', {
+                    type: 'warning',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                }),
+            onBreak: () => {
+                if (!this.isPaused) {
+                    this.isPaused = true;
+                    this.safetyTimer?.pause();
+                }
+                EventBus.emit('safety-timer-warning', {
+                    type: 'break',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                });
+            },
             protocol,
+            initialElapsedMs: this.settings.sessionElapsedMs ?? 0,
         });
 
         // Tab blur -> auto-pause
         this.blurHandler = () => {
-            if (!this.isPaused) this.togglePause();
+            if (!this.isPaused && !this.countdownActive && !this.gameEnded) {
+                this.togglePause();
+            }
         };
         this.game.events.on('blur', this.blurHandler);
 
@@ -175,7 +212,8 @@ export default class Match3GameScene extends DichopticScene {
         const ccy = fy + fh / 2;
 
         GameVFX.countdown(this, ccx, ccy, () => {
-            if (!this.scene.isActive()) return;
+            this.countdownActive = false;
+            if (!this.scene.isActive() || this.gameEnded) return;
             this.isLocked = false;
             this.safetyTimer.start();
         });
@@ -494,6 +532,7 @@ export default class Match3GameScene extends DichopticScene {
     async trySwap(cellA: CellPos, cellB: CellPos) {
         // Animate swap
         await this.animateSwap(cellA, cellB);
+        if (!this.scene?.isActive() || this.gameEnded) return;
 
         // Swap in grid
         const newGrid = this.grid.map((row) => [...row]);
@@ -508,6 +547,7 @@ export default class Match3GameScene extends DichopticScene {
             // Valid swap
             this.recordDichopticTrial(true);
             await this.resolveMatches(matches);
+            if (!this.scene?.isActive() || this.gameEnded) return;
         } else {
             // Invalid swap -> swap back
             SynthSounds.miss();
@@ -521,16 +561,85 @@ export default class Match3GameScene extends DichopticScene {
             revertGrid[cellB.row][cellB.col] = tmp;
             this.grid = revertGrid;
 
-            await this.animateSwap(cellA, cellB);
+            await this.animateSwap(cellA, cellB, true);
+            if (!this.scene?.isActive() || this.gameEnded) return;
         }
 
-        // Rebuild visuals after all settling
-        this.destroyAllGemObjects();
-        this.renderAllGems();
+        // Prevent deadlocks if cascading left no valid cross-channel moves
+        if (!this.hasAnyValidCrossChannelSwap()) {
+            this.reshuffleBoard();
+        } else {
+            // Rebuild visuals after all settling
+            this.destroyAllGemObjects();
+            this.renderAllGems();
+        }
         this.isLocked = false;
     }
 
-    animateSwap(cellA: CellPos, cellB: CellPos): Promise<void> {
+    hasAnyValidCrossChannelSwap(): boolean {
+        const tryPair = (r1: number, c1: number, r2: number, c2: number) => {
+            const g1 = this.grid[r1]?.[c1];
+            const g2 = this.grid[r2]?.[c2];
+            if (!g1 || !g2) return false;
+            this.grid[r1][c1] = g2;
+            this.grid[r2][c2] = g1;
+            const found = this.findAllMatches().length > 0;
+            this.grid[r1][c1] = g1;
+            this.grid[r2][c2] = g2;
+            return found;
+        };
+
+        for (let r = 0; r < this.gridSize; r++) {
+            for (let c = 0; c < this.gridSize; c++) {
+                if (c + 1 < this.gridSize && tryPair(r, c, r, c + 1)) {
+                    return true;
+                }
+                if (r + 1 < this.gridSize && tryPair(r, c, r + 1, c)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    reshuffleBoard() {
+        for (let attempt = 0; attempt < 50; attempt++) {
+            this.initGrid();
+            // Clear initial matches without destroying objects each time
+            let iterations = 0;
+            while (iterations < 50) {
+                const matches = this.findAllMatches();
+                if (matches.length === 0) break;
+                for (const cell of matches) {
+                    this.grid[cell.row][cell.col] = this.randomGem();
+                }
+                iterations++;
+            }
+            if (
+                this.findAllMatches().length === 0 &&
+                this.hasAnyValidCrossChannelSwap()
+            ) {
+                this.destroyAllGemObjects();
+                this.renderAllGems();
+                return;
+            }
+        }
+        // Fallback: force a valid cross-channel 3-match swap on row 1 if random draws missed
+        if (this.gridSize >= 4) {
+            const shape = GEM_SHAPES[0];
+            this.grid[0][0] = { shape, isColorA: true };
+            this.grid[0][1] = { shape, isColorA: false };
+            this.grid[1][2] = { shape, isColorA: true };
+        }
+        this.destroyAllGemObjects();
+        this.renderAllGems();
+    }
+
+    animateSwap(
+        cellA: CellPos,
+        cellB: CellPos,
+        reverse = false,
+    ): Promise<void> {
         return new Promise((resolve) => {
             const objA = this.gemObjects[cellA.row]?.[cellA.col];
             const objB = this.gemObjects[cellB.row]?.[cellB.col];
@@ -542,8 +651,9 @@ export default class Match3GameScene extends DichopticScene {
 
             const posA = this.getCellCenter(cellA.row, cellA.col);
             const posB = this.getCellCenter(cellB.row, cellB.col);
-            const dx = posB.x - posA.x;
-            const dy = posB.y - posA.y;
+            const factor = reverse ? -1 : 1;
+            const dx = (posB.x - posA.x) * factor;
+            const dy = (posB.y - posA.y) * factor;
 
             let completed = 0;
             const checkDone = () => {
@@ -551,7 +661,7 @@ export default class Match3GameScene extends DichopticScene {
                 if (completed >= 2) resolve();
             };
 
-            // Move A to B position
+            // Move A (or revert A back from B to A when reverse=true)
             this.tweens.add({
                 targets: [objA.cellBg, objA.graphics, objA.hitArea],
                 x: `+=${dx}`,
@@ -560,7 +670,7 @@ export default class Match3GameScene extends DichopticScene {
                 ease: 'Power2',
                 onComplete: checkDone,
             });
-            // Move B to A position
+            // Move B (or revert B back from A to B when reverse=true)
             this.tweens.add({
                 targets: [objB.cellBg, objB.graphics, objB.hitArea],
                 x: `-=${dx}`,
@@ -679,6 +789,7 @@ export default class Match3GameScene extends DichopticScene {
 
             // Wait for pop animation
             await this.delay(POP_DURATION + 50);
+            if (!this.scene?.isActive() || this.gameEnded) return;
 
             // Gravity: drop gems down
             this.applyGravity();
@@ -692,6 +803,7 @@ export default class Match3GameScene extends DichopticScene {
 
             // Wait for visual settle
             await this.delay(FALL_DURATION + 50);
+            if (!this.scene?.isActive() || this.gameEnded) return;
 
             // Check for new cascading matches
             currentMatches = this.findAllMatches();
@@ -760,7 +872,7 @@ export default class Match3GameScene extends DichopticScene {
         SynthSounds.victory();
 
         const levelText = this.add
-            .text(cx, cy, `${t('game.score')} ${this.level}!`, {
+            .text(cx, cy, `Уровень ${this.level}!`, {
                 fontSize: '36px',
                 color: '#FFFFFF',
                 fontFamily: 'Arial, sans-serif',
@@ -811,18 +923,22 @@ export default class Match3GameScene extends DichopticScene {
 
         const bg = this.add
             .rectangle(cx, cy, 300, 200, COLORS.BLACK, 0.85)
-            .setStrokeStyle(2, COLORS.GRAY);
+            .setStrokeStyle(2, COLORS.GRAY)
+            .setDepth(1000)
+            .setInteractive();
         const title = this.add
             .text(cx, cy - 50, t('game.pause'), {
                 fontSize: '24px',
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1001);
 
         const resumeBtn = this.add
             .rectangle(cx, cy + 10, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const resumeText = this.add
             .text(cx, cy + 10, t('game.resume'), {
@@ -830,12 +946,17 @@ export default class Match3GameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
-        resumeBtn.on('pointerup', () => this.togglePause());
+            .setOrigin(0.5)
+            .setDepth(1002);
+        resumeBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.togglePause();
+        });
 
         const quitBtn = this.add
             .rectangle(cx, cy + 60, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const quitText = this.add
             .text(cx, cy + 60, t('game.quit'), {
@@ -843,8 +964,12 @@ export default class Match3GameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
-        quitBtn.on('pointerup', () => this.endGame(false));
+            .setOrigin(0.5)
+            .setDepth(1002);
+        quitBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.endGame(false);
+        });
 
         this.pauseOverlay = [
             bg,
@@ -860,12 +985,23 @@ export default class Match3GameScene extends DichopticScene {
 
     update() {
         if (!this.safetyTimer) return;
+        if (
+            this.escKey &&
+            Phaser.Input.Keyboard.JustDown(this.escKey) &&
+            !this.countdownActive &&
+            !this.gameEnded
+        ) {
+            this.togglePause();
+            return;
+        }
 
+        const elapsed = this.safetyTimer.getElapsedMs();
+        this.emitTimerTick(elapsed);
         if (this.hud) {
             GameVisuals.updateHUD(
                 this.hud,
                 this.level,
-                this.safetyTimer.getElapsedMs(),
+                elapsed,
                 `${this.score}/${this.levelTarget}`,
             );
         }
@@ -879,19 +1015,25 @@ export default class Match3GameScene extends DichopticScene {
         if (this.gameEnded) return;
         this.gameEnded = true;
 
-        this.safetyTimer.stop();
+        this.safetyTimer?.stop();
 
         const totalSwaps = this.totalMatches + this.totalFailedSwaps;
 
         const result = {
             game: 'match3',
             timestamp: new Date().toISOString(),
-            duration_s: Math.round(this.safetyTimer.getElapsedMs() / 1000),
+            duration_s: Math.round(
+                (this.safetyTimer?.getElapsedMs() ?? 0) / 1000,
+            ),
             caught: this.totalMatches,
             total_spawned: totalSwaps,
             hit_rate:
                 totalSwaps > 0
-                    ? Math.round((this.totalMatches / totalSwaps) * 100) / 100
+                    ? Math.min(
+                          1,
+                          Math.round((this.totalMatches / totalSwaps) * 100) /
+                              100,
+                      )
                     : 0,
             score: this.score,
             contrast_left: this.settings.contrastLeft,
@@ -915,6 +1057,7 @@ export default class Match3GameScene extends DichopticScene {
         EventBus.removeListener('start-match3-game', this.startGameHandler);
         EventBus.removeListener('safety-finish', this.safetyFinishHandler);
         EventBus.removeListener('safety-extend', this.safetyExtendHandler);
+        EventBus.removeListener('toggle-pause', this.reactPauseHandler);
         if (this.safetyTimer) this.safetyTimer.stop();
         if (this.blurHandler) this.game.events.off('blur', this.blurHandler);
     }

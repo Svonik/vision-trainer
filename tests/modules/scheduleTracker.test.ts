@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { computeWeeklySchedule, getDayStatus, getWeekProgress, getCourseProgress } from '@/modules/scheduleTracker';
+import {
+    computeWeeklySchedule,
+    getCourseProgress,
+    getDayStatus,
+    getWeekProgress,
+    parseLocalDate,
+    toLocalDateString,
+} from '@/modules/scheduleTracker';
 import type { SessionResult } from '@/modules/gameState';
 
 function makeSession(dateStr: string): SessionResult {
@@ -39,5 +46,22 @@ describe('scheduleTracker', () => {
     // 2026-03-21 is Saturday, 2026-03-22 is Sunday
     expect(getDayStatus(schedule, '2026-03-21')).toBe('rest');
     expect(getDayStatus(schedule, '2026-03-22')).toBe('rest');
+  });
+
+  it('parseLocalDate preserves local calendar date and preserves active streak up to yesterday', () => {
+    const parsed = parseLocalDate('2026-03-21');
+    expect(parsed.getFullYear()).toBe(2026);
+    expect(parsed.getMonth()).toBe(2);
+    expect(parsed.getDate()).toBe(21);
+    expect(toLocalDateString(parsed)).toBe('2026-03-21');
+
+    const today = new Date();
+    const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+    const twoDaysAgo = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 2);
+    const schedule = computeWeeklySchedule([
+      makeSession(toLocalDateString(twoDaysAgo)),
+      makeSession(toLocalDateString(yesterday)),
+    ]);
+    expect(schedule.currentStreak).toBe(2);
   });
 });

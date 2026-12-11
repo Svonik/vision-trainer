@@ -45,7 +45,10 @@ export function CheckboxField({
                             damping: 30,
                         }}
                     >
-                        <Check className="w-4 h-4 text-[var(--bg)]" strokeWidth={3} />
+                        <Check
+                            className="w-4 h-4 text-[var(--bg)]"
+                            strokeWidth={3}
+                        />
                     </motion.div>
                 </motion.div>
             </div>

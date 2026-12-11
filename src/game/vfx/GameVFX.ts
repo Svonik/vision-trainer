@@ -159,7 +159,7 @@ export const GameVFX = {
             const text = scene.add
                 .text(x, y, items[index], {
                     fontSize: index < 3 ? '64px' : '48px',
-                    color: index < 3 ? '#808080' : '#00DDFF',
+                    color: index < 3 ? '#808080' : '#FFFFFF',
                     fontFamily: 'Arial, sans-serif',
                     fontStyle: 'bold',
                 })

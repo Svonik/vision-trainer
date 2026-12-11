@@ -23,7 +23,7 @@ export const GAME_SCENE_MAP: Record<string, string> = {
     shootinggallery: 'ShootingGalleryGameScene',
 };
 
-export const START_EVENT_MAP: Record<string, string> = {
+export const START_EVENT_MAP = {
     catcher: 'start-game',
     breakout: 'start-breakout-game',
     tetris: 'start-tetris-game',
@@ -46,4 +46,14 @@ export const START_EVENT_MAP: Record<string, string> = {
     pacman: 'start-pacman-game',
     mazerunner: 'start-mazerunner-game',
     shootinggallery: 'start-shootinggallery-game',
-};
+} as const satisfies Record<string, string>;
+
+export type StartEventName =
+    (typeof START_EVENT_MAP)[keyof typeof START_EVENT_MAP];
+
+export function getStartEvent(gameId: string | undefined): StartEventName {
+    if (gameId && gameId in START_EVENT_MAP) {
+        return START_EVENT_MAP[gameId as keyof typeof START_EVENT_MAP];
+    }
+    return 'start-game';
+}

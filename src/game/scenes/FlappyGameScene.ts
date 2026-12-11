@@ -23,10 +23,6 @@ export default class FlappyGameScene extends DichopticScene {
         super('FlappyGameScene');
     }
 
-    preload() {
-        this.load.audio('flappy-bgm', 'audio/flappy-bgm.mp3');
-    }
-
     create() {
         SynthSounds.resume();
 
@@ -40,15 +36,32 @@ export default class FlappyGameScene extends DichopticScene {
         this.safetyExtendHandler = () => {
             if (this.safetyTimer?.canExtend()) {
                 this.safetyTimer.extend();
+                this.safetyTimer.resume();
                 this.isPaused = false;
+                if (this.pauseOverlay) {
+                    this.pauseOverlay.forEach((el) => el.destroy());
+                    this.pauseOverlay = null;
+                }
+            }
+        };
+        this.reactPauseHandler = (data) => {
+            if (
+                data?.source === 'react' &&
+                this.safetyTimer &&
+                !this.countdownActive &&
+                !this.gameOver &&
+                !this.gameEnded
+            ) {
+                this.togglePause();
             }
         };
 
         EventBus.on('start-flappy-game', this.startGameHandler);
         EventBus.on('safety-finish', this.safetyFinishHandler);
         EventBus.on('safety-extend', this.safetyExtendHandler);
+        EventBus.on('toggle-pause', this.reactPauseHandler);
 
-        this.events.on('shutdown', this.shutdown, this);
+        this.registerLifecycleCleanup(() => this.shutdown());
 
         EventBus.emit('current-scene-ready', this);
     }
@@ -123,13 +136,14 @@ export default class FlappyGameScene extends DichopticScene {
             this.birdColor,
             0,
         );
+        // Pass alpha 1 to glowCircle; setFellowEyeTargets applies fellowAlpha cleanly (avoids alpha^2)
         this.birdVisual = GameVisuals.glowCircle(
             this,
             birdX,
             birdStartY,
             birdRadius,
             this.birdColor,
-            this.birdAlpha,
+            1,
         );
         GameVisuals.pulse(this, this.birdVisual, 0.92, 1.08, 600);
         this.setFellowEyeTargets(this.birdVisual);
@@ -150,12 +164,17 @@ export default class FlappyGameScene extends DichopticScene {
         // Pipe container
         this.pipes = [];
         this.pipeGraphics = [];
-        // Fix: don't spawn pipe immediately — wait for first interval
-        this.lastPipeTime = 0;
+        this.pipeSpawnElapsedMs = 0;
+        this.resumeGraceUntil = 0;
 
         // Input: click / tap — guard against pause click-through
         this.input.on('pointerup', () => {
-            if (this.isPaused || this.gameOver) return;
+            if (
+                this.isPaused ||
+                this.gameOver ||
+                this.time.now < this.resumeGraceUntil
+            )
+                return;
             this.flap();
         });
 
@@ -175,38 +194,42 @@ export default class FlappyGameScene extends DichopticScene {
         const protocol = getProtocol(calibration.age_group || '8-12');
         this.safetyTimer = createSafetyTimer({
             onWarning: () =>
-                EventBus.emit('safety-timer-warning', { type: 'warning' }),
-            onBreak: () =>
-                EventBus.emit('safety-timer-warning', { type: 'break' }),
+                EventBus.emit('safety-timer-warning', {
+                    type: 'warning',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                }),
+            onBreak: () => {
+                if (!this.isPaused) {
+                    this.isPaused = true;
+                    this.safetyTimer?.pause();
+                }
+                EventBus.emit('safety-timer-warning', {
+                    type: 'break',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                });
+            },
             protocol,
+            initialElapsedMs: this.settings.sessionElapsedMs ?? 0,
         });
 
         // Tab blur → auto-pause (store reference for cleanup)
         this.blurHandler = () => {
-            if (!this.isPaused) this.togglePause();
+            if (!this.isPaused && !this.countdownActive && !this.gameEnded) {
+                this.togglePause();
+            }
         };
         this.game.events.on('blur', this.blurHandler);
 
         // Pause gameplay until countdown finishes
         this.isPaused = true;
+        this.countdownActive = true;
         GameVFX.countdown(this, ccx, ccy, () => {
+            this.countdownActive = false;
+            if (!this.scene.isActive()) return;
             this.isPaused = false;
             this.input.setDefaultCursor('none');
             this.safetyTimer.start();
-            // Seed lastPipeTime so first pipe spawns after one interval
-            this.lastPipeTime = this.time.now;
-            // Background music — quiet, looped
-            try {
-                if (this.cache.audio.exists('flappy-bgm')) {
-                    this.bgm = this.sound.add('flappy-bgm', {
-                        loop: true,
-                        volume: 0.12,
-                    });
-                    this.bgm.play();
-                }
-            } catch (e) {
-                console.warn('BGM not available:', e);
-            }
+            this.pipeSpawnElapsedMs = 0;
         });
     }
 
@@ -214,17 +237,18 @@ export default class FlappyGameScene extends DichopticScene {
         EventBus.removeListener('start-flappy-game', this.startGameHandler);
         EventBus.removeListener('safety-finish', this.safetyFinishHandler);
         EventBus.removeListener('safety-extend', this.safetyExtendHandler);
+        EventBus.removeListener('toggle-pause', this.reactPauseHandler);
         if (this.safetyTimer) this.safetyTimer.stop();
         if (this.blurHandler) this.game.events.off('blur', this.blurHandler);
-        if (this.bgm) {
-            this.bgm.stop();
-            this.bgm = null;
-        }
         this.input.setDefaultCursor('default');
     }
 
-    update(time, delta) {
-        if (this.escKey && Phaser.Input.Keyboard.JustDown(this.escKey)) {
+    update(_time, delta) {
+        if (
+            this.escKey &&
+            Phaser.Input.Keyboard.JustDown(this.escKey) &&
+            !this.countdownActive
+        ) {
             this.togglePause();
             return;
         }
@@ -269,11 +293,11 @@ export default class FlappyGameScene extends DichopticScene {
             return;
         }
 
-        // Spawn pipes
-        const now = time; // ms
-        if (now - this.lastPipeTime >= PIPE_SPAWN_INTERVAL) {
+        // Spawn pipes using delta-accumulated timer (pauses cleanly with gameplay)
+        this.pipeSpawnElapsedMs += delta;
+        if (this.pipeSpawnElapsedMs >= PIPE_SPAWN_INTERVAL) {
             this.spawnPipe();
-            this.lastPipeTime = now;
+            this.pipeSpawnElapsedMs -= PIPE_SPAWN_INTERVAL;
         }
 
         // Move pipes and check collisions
@@ -362,13 +386,17 @@ export default class FlappyGameScene extends DichopticScene {
         }
 
         // HUD update
-        if (this.safetyTimer && this.hud) {
-            GameVisuals.updateHUD(
-                this.hud,
-                this.level,
-                this.safetyTimer.getElapsedMs(),
-                `★ ${this.score}`,
-            );
+        if (this.safetyTimer) {
+            const elapsed = this.safetyTimer.getElapsedMs();
+            this.emitTimerTick(elapsed);
+            if (this.hud) {
+                GameVisuals.updateHUD(
+                    this.hud,
+                    this.level,
+                    elapsed,
+                    `★ ${this.score}`,
+                );
+            }
         }
     }
 
@@ -437,7 +465,6 @@ export default class FlappyGameScene extends DichopticScene {
     }
 
     checkBirdPipeCollision(bird, pipe, pipeWidth) {
-        const { x: fx, y: fy, h: fh } = this.field;
         const halfPW = pipeWidth / 2;
         const r = bird.radius;
 
@@ -479,18 +506,16 @@ export default class FlappyGameScene extends DichopticScene {
         });
     }
 
-
     togglePause() {
         this.isPaused = !this.isPaused;
         if (this.isPaused) {
             this.safetyTimer.pause();
             this.input.setDefaultCursor('default');
-            if (this.bgm?.isPlaying) this.bgm.pause();
             this.showPauseMenu();
         } else {
+            this.resumeGraceUntil = this.time.now + 80;
             this.safetyTimer.resume();
             this.input.setDefaultCursor('none');
-            if (this.bgm?.isPaused) this.bgm.resume();
             if (this.pauseOverlay) {
                 this.pauseOverlay.forEach((el) => el.destroy());
                 this.pauseOverlay = null;
@@ -504,18 +529,21 @@ export default class FlappyGameScene extends DichopticScene {
 
         const bg = this.add
             .rectangle(cx, cy, 300, 200, COLORS.BLACK, 0.85)
-            .setStrokeStyle(2, COLORS.GRAY);
+            .setStrokeStyle(2, COLORS.GRAY)
+            .setDepth(1000);
         const title = this.add
             .text(cx, cy - 50, t('game.pause'), {
                 fontSize: '24px',
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1001);
 
         const resumeBtn = this.add
             .rectangle(cx, cy + 10, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const resumeText = this.add
             .text(cx, cy + 10, t('game.resume'), {
@@ -523,12 +551,17 @@ export default class FlappyGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
-        resumeBtn.on('pointerup', () => this.togglePause());
+            .setOrigin(0.5)
+            .setDepth(1002);
+        resumeBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.togglePause();
+        });
 
         const quitBtn = this.add
             .rectangle(cx, cy + 60, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const quitText = this.add
             .text(cx, cy + 60, t('game.quit'), {
@@ -536,7 +569,8 @@ export default class FlappyGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1002);
         quitBtn.on('pointerup', () => this.endGame());
 
         this.pauseOverlay = [
@@ -553,9 +587,6 @@ export default class FlappyGameScene extends DichopticScene {
         if (this.gameEnded) return;
         this.gameEnded = true;
 
-        if (this.bgm?.isPlaying) {
-            this.tweens.add({ targets: this.bgm, volume: 0, duration: 500 });
-        }
         if (this.safetyTimer) this.safetyTimer.stop();
 
         const result = {

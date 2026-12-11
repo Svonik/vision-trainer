@@ -38,18 +38,21 @@ export function SettingsHub() {
     const [calibMode, setCalibMode] = useState<CalibrationMode>('view');
     const [showGate, setShowGate] = useState(false);
     const [deepSuppressionWarning, setDeepSuppressionWarning] = useState(false);
-    const [recalibGlassesType, setRecalibGlassesType] = useState<
-        'red-cyan' | 'cyan-red'
-    >(glassesType as 'red-cyan' | 'cyan-red');
+    const [recalibGlassesType, setRecalibGlassesType] = useState<GlassesType>(
+        glassesType as GlassesType,
+    );
+    const [recalibWeakEye, setRecalibWeakEye] = useState<'left' | 'right'>(
+        calibrationData.weak_eye ?? 'left',
+    );
 
     const defaults = getDefaultSettings();
     const [defaultSpeed, setDefaultSpeed] = useState<string>(
         defaults.speed ?? 'slow',
     );
-    const handleGlassesSelect = (type: 'red-cyan' | 'cyan-red') => {
+    const handleGlassesSelect = (type: GlassesType) => {
         setRecalibGlassesType(type);
         setGlassesType(type);
-        save({ suppression_passed: false, glasses_type: type });
+        save({ glasses_type: type });
         setCalibMode('amblyopia_type');
     };
 
@@ -59,14 +62,16 @@ export function SettingsHub() {
     };
 
     const handleWeakEyeSelect = (weakEye: 'left' | 'right') => {
+        setRecalibWeakEye(weakEye);
         save({ weak_eye: weakEye });
         setCalibMode('suppression');
     };
 
     const handleSuppressionComplete = (balancePoint: number) => {
-        const deepSuppression = balancePoint > 80;
+        const suppressionDepth = 100 - balancePoint;
+        const deepSuppression = suppressionDepth > 80;
         const suppressionResult = {
-            suppressionDepth: 100 - balancePoint,
+            suppressionDepth,
             balancePoint,
             timestamp: new Date().toISOString(),
         };
@@ -160,7 +165,7 @@ export function SettingsHub() {
                 <AppButton
                     variant="ghost"
                     size="sm"
-                    onClick={() => setCalibMode('glasses')}
+                    onClick={() => setCalibMode('weak_eye')}
                     className="mb-4"
                 >
                     <ArrowLeft className="w-4 h-4" /> {t('nav.back')}
@@ -172,6 +177,7 @@ export function SettingsHub() {
                 ) : (
                     <SuppressionTestStep
                         glassesType={recalibGlassesType}
+                        weakEye={recalibWeakEye}
                         onComplete={handleSuppressionComplete}
                     />
                 )}

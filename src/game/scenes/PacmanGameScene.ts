@@ -8,7 +8,6 @@ import { getCalibration } from '../../modules/storage';
 import { getProtocol } from '../../modules/therapyProtocol';
 import { SynthSounds } from '../audio/SynthSounds';
 import {
-    CONTRAST_TWEEN_MS,
     PACMAN_CHANNELS,
     roleAlpha,
     roleColor,
@@ -109,17 +108,8 @@ export default class PacmanGameScene extends DichopticScene {
         SynthSounds.resume();
 
         this.startGameHandler = (settings) => {
-            console.log(
-                '[PacmanScene] start-pacman-game received, settings:',
-                settings,
-            );
-            try {
-                this.settings = createGameSettings(settings || {});
-                this.startGameplay();
-                console.log('[PacmanScene] startGameplay completed OK');
-            } catch (err) {
-                console.error('[PacmanScene] startGameplay CRASHED:', err);
-            }
+            this.settings = createGameSettings(settings || {});
+            this.startGameplay();
         };
         this.safetyFinishHandler = () => {
             this.endGame(false);
@@ -127,24 +117,36 @@ export default class PacmanGameScene extends DichopticScene {
         this.safetyExtendHandler = () => {
             if (this.safetyTimer?.canExtend()) {
                 this.safetyTimer.extend();
+                this.safetyTimer.resume();
                 this.isPaused = false;
+                if (this.pauseOverlay) {
+                    this.pauseOverlay.forEach((el) => el.destroy());
+                    this.pauseOverlay = null;
+                }
+            }
+        };
+        this.reactPauseHandler = (data) => {
+            if (
+                data?.source === 'react' &&
+                this.safetyTimer &&
+                !this.countdownActive &&
+                !this.gameEnded
+            ) {
+                this.togglePause();
             }
         };
 
         EventBus.on('start-pacman-game', this.startGameHandler);
         EventBus.on('safety-finish', this.safetyFinishHandler);
         EventBus.on('safety-extend', this.safetyExtendHandler);
+        EventBus.on('toggle-pause', this.reactPauseHandler);
 
-        this.events.on('shutdown', this.shutdown, this);
+        this.registerLifecycleCleanup(() => this.shutdown());
 
-        console.log(
-            '[PacmanScene] create() called, emitting current-scene-ready',
-        );
         EventBus.emit('current-scene-ready', this);
     }
 
     startGameplay() {
-        console.log('[PacmanScene] startGameplay() called');
         const fw = GAME.WIDTH * GAME.FIELD_WIDTH_RATIO;
         const fh = GAME.HEIGHT * GAME.FIELD_HEIGHT_RATIO;
         const fx = (GAME.WIDTH - fw) / 2;
@@ -174,12 +176,20 @@ export default class PacmanGameScene extends DichopticScene {
         this.score = 0;
         this.lives = MAX_LIVES;
         this.dotsEaten = 0;
+        this.totalDotsEaten = 0;
         this.ghostsEaten = 0;
         this.totalDeaths = 0;
         this.gameEnded = false;
         this.isPaused = false;
         this.isDead = false;
         this.isLevelTransition = false;
+
+        this.onFellowAlphaChange((alpha) => {
+            this.platformAlpha = alpha;
+            if (this.channelPaint) {
+                this.channelPaint.fellowAlpha = alpha;
+            }
+        });
 
         // Pac-Man movement speed (cells per second)
         this.pacSpeed = PACMAN_SPEEDS[this.settings.speed] || 5;
@@ -247,25 +257,42 @@ export default class PacmanGameScene extends DichopticScene {
         const protocol = getProtocol(calibration.age_group || '8-12');
         this.safetyTimer = createSafetyTimer({
             onWarning: () =>
-                EventBus.emit('safety-timer-warning', { type: 'warning' }),
-            onBreak: () =>
-                EventBus.emit('safety-timer-warning', { type: 'break' }),
+                EventBus.emit('safety-timer-warning', {
+                    type: 'warning',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                }),
+            onBreak: () => {
+                if (!this.isPaused) {
+                    this.isPaused = true;
+                    this.safetyTimer?.pause();
+                }
+                EventBus.emit('safety-timer-warning', {
+                    type: 'break',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                });
+            },
             protocol,
+            initialElapsedMs: this.settings.sessionElapsedMs ?? 0,
         });
 
         this.pauseOverlay = null;
 
         // Tab blur auto-pause
         this.blurHandler = () => {
-            if (!this.isPaused) this.togglePause();
+            if (!this.isPaused && !this.countdownActive && !this.gameEnded) {
+                this.togglePause();
+            }
         };
         this.game.events.on('blur', this.blurHandler);
 
         // Countdown then start
         this.isPaused = true;
+        this.countdownActive = true;
         const ccx = fx + fw / 2;
         const ccy = fy + fh / 2;
         GameVFX.countdown(this, ccx, ccy, () => {
+            this.countdownActive = false;
+            if (!this.scene.isActive()) return;
             this.isPaused = false;
             this.input.setDefaultCursor('none');
             this.safetyTimer.start();
@@ -409,13 +436,8 @@ export default class PacmanGameScene extends DichopticScene {
         const cy = this.cellToY(this.playerSpawn.row);
         const radius = Math.min(this.cellW, this.cellH) * 0.38;
 
-        this.pacmanObj = this.add.circle(
-            cx,
-            cy,
-            radius,
-            this.platformColor,
-            this.platformAlpha,
-        );
+        // Pass fill alpha 1 so setFellowEyeTargets applies fellowAlpha without alpha^2 compounding
+        this.pacmanObj = this.add.circle(cx, cy, radius, this.platformColor, 1);
         this.setFellowEyeTargets(this.pacmanObj);
 
         // Mouth — a small black wedge drawn as a triangle via graphics
@@ -529,19 +551,15 @@ export default class PacmanGameScene extends DichopticScene {
 
     drawGhostEyes(gfx, x, y, radius, frightened) {
         gfx.clear();
+        // Keep ghost eyes strictly on the amblyopic channel (dark cutouts on
+        // amblyopicColor body — never 0xffffff white which leaks to fellow eye).
+        gfx.fillStyle(0x000000, 1);
         if (frightened) {
-            // Frightened: simple white circles
-            gfx.fillStyle(0xffffff, 0.8);
-            gfx.fillCircle(x - radius * 0.3, y - radius * 0.3, radius * 0.15);
-            gfx.fillCircle(x + radius * 0.3, y - radius * 0.3, radius * 0.15);
+            gfx.fillCircle(x - radius * 0.3, y - radius * 0.25, radius * 0.14);
+            gfx.fillCircle(x + radius * 0.3, y - radius * 0.25, radius * 0.14);
         } else {
-            // Normal: white sclera + black pupil
-            gfx.fillStyle(0xffffff, 0.9);
-            gfx.fillCircle(x - radius * 0.3, y - radius * 0.3, radius * 0.22);
-            gfx.fillCircle(x + radius * 0.3, y - radius * 0.3, radius * 0.22);
-            gfx.fillStyle(0x000000, 1);
-            gfx.fillCircle(x - radius * 0.3, y - radius * 0.3, radius * 0.1);
-            gfx.fillCircle(x + radius * 0.3, y - radius * 0.3, radius * 0.1);
+            gfx.fillCircle(x - radius * 0.3, y - radius * 0.3, radius * 0.18);
+            gfx.fillCircle(x + radius * 0.3, y - radius * 0.3, radius * 0.18);
         }
     }
 
@@ -551,6 +569,7 @@ export default class PacmanGameScene extends DichopticScene {
         EventBus.removeListener('start-pacman-game', this.startGameHandler);
         EventBus.removeListener('safety-finish', this.safetyFinishHandler);
         EventBus.removeListener('safety-extend', this.safetyExtendHandler);
+        EventBus.removeListener('toggle-pause', this.reactPauseHandler);
         if (this.safetyTimer) this.safetyTimer.stop();
         if (this.blurHandler) this.game.events.off('blur', this.blurHandler);
         this.input.setDefaultCursor('default');
@@ -560,9 +579,16 @@ export default class PacmanGameScene extends DichopticScene {
         // Guard: update() can fire before startGameplay() completes
         if (!this.ghostObjs) return;
 
-        if (this.escKey && Phaser.Input.Keyboard.JustDown(this.escKey)) {
+        if (
+            this.escKey &&
+            Phaser.Input.Keyboard.JustDown(this.escKey) &&
+            !this.countdownActive
+        ) {
             this.togglePause();
             return;
+        }
+        if (this.safetyTimer && !this.isPaused && !this.gameEnded) {
+            this.emitTimerTick(this.safetyTimer.getElapsedMs());
         }
         if (
             this.isPaused ||
@@ -694,7 +720,8 @@ export default class PacmanGameScene extends DichopticScene {
     }
 
     updatePacmanVisual() {
-        let visualX, visualY;
+        let visualX = 0;
+        let visualY = 0;
         if (this.pacMoving) {
             const fromX = this.cellToX(this.pacCol);
             const fromY = this.cellToY(this.pacRow);
@@ -813,7 +840,8 @@ export default class PacmanGameScene extends DichopticScene {
     }
 
     updateGhostVisual(ghost) {
-        let visualX, visualY;
+        let visualX = 0;
+        let visualY = 0;
         if (ghost.moving) {
             const fromX = this.cellToX(ghost.col);
             const fromY = this.cellToY(ghost.row);
@@ -831,13 +859,14 @@ export default class PacmanGameScene extends DichopticScene {
         }
 
         if (ghost.frightened) {
+            // Frightened ghost remains strictly on the amblyopic channel (lowered alpha)
             this.drawGhostBody(
                 ghost.body,
                 visualX,
                 visualY,
                 ghost.radius,
-                COLORS.GRAY,
-                0.6,
+                this.ballColor,
+                0.45,
             );
             this.drawGhostEyes(
                 ghost.eyes,
@@ -893,6 +922,7 @@ export default class PacmanGameScene extends DichopticScene {
                 this.dotObjects.splice(i, 1);
                 this.mazeData[dot._row][dot._col] = 0;
                 this.dotsEaten++;
+                this.totalDotsEaten++;
                 this.score += DOT_SCORE;
                 SynthSounds.tick();
 
@@ -908,6 +938,7 @@ export default class PacmanGameScene extends DichopticScene {
                 pellet.obj.destroy();
                 this.mazeData[pellet.row][pellet.col] = 0;
                 this.dotsEaten++;
+                this.totalDotsEaten++;
                 this.score += POWER_SCORE;
                 SynthSounds.score();
                 this.activatePowerMode();
@@ -1106,18 +1137,21 @@ export default class PacmanGameScene extends DichopticScene {
 
         const bg = this.add
             .rectangle(cx, cy, 300, 200, COLORS.BLACK, 0.85)
-            .setStrokeStyle(2, COLORS.GRAY);
+            .setStrokeStyle(2, COLORS.GRAY)
+            .setDepth(1000);
         const title = this.add
             .text(cx, cy - 50, t('game.pause'), {
                 fontSize: '24px',
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1001);
 
         const resumeBtn = this.add
             .rectangle(cx, cy + 10, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const resumeText = this.add
             .text(cx, cy + 10, t('game.resume'), {
@@ -1125,12 +1159,14 @@ export default class PacmanGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1002);
         resumeBtn.on('pointerup', () => this.togglePause());
 
         const quitBtn = this.add
             .rectangle(cx, cy + 60, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const quitText = this.add
             .text(cx, cy + 60, t('game.quit'), {
@@ -1138,7 +1174,8 @@ export default class PacmanGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1002);
         quitBtn.on('pointerup', () => this.endGame(false));
 
         this.pauseOverlay = [
@@ -1160,8 +1197,8 @@ export default class PacmanGameScene extends DichopticScene {
         this.safetyTimer.stop();
 
         const totalTrials =
-            this.dotsEaten + this.ghostsEaten + this.totalDeaths;
-        const caught = this.dotsEaten + this.ghostsEaten;
+            this.totalDotsEaten + this.ghostsEaten + this.totalDeaths;
+        const caught = this.totalDotsEaten + this.ghostsEaten;
         const result = {
             game: 'pacman',
             timestamp: new Date().toISOString(),

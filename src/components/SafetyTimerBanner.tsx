@@ -4,12 +4,14 @@ import { t } from '../modules/i18n';
 
 interface SafetyTimerBannerProps {
     type: string;
+    canExtend?: boolean;
     onExtend: () => void;
     onFinish: () => void;
 }
 
 export function SafetyTimerBanner({
     type,
+    canExtend = true,
     onExtend,
     onFinish,
 }: SafetyTimerBannerProps) {
@@ -54,7 +56,7 @@ export function SafetyTimerBanner({
             <div
                 aria-live="assertive"
                 role="alert"
-                className="absolute top-0 left-0 right-0 bg-gradient-to-r from-amber-500/90 to-orange-500/90 backdrop-blur text-[var(--cta-text)] text-center py-3 px-4 font-semibold z-10 rounded-b-2xl animate-slide-down"
+                className="fixed top-11 left-0 right-0 bg-gradient-to-r from-amber-500/90 to-orange-500/90 backdrop-blur text-[var(--cta-text)] text-center py-3 px-4 font-semibold z-[60] rounded-b-2xl animate-slide-down"
             >
                 {t('safety.breakWarningChild')}
             </div>
@@ -68,7 +70,7 @@ export function SafetyTimerBanner({
                 role="dialog"
                 aria-modal="true"
                 aria-labelledby="break-title"
-                className="absolute inset-0 bg-[var(--bg)]/95 backdrop-blur-md flex items-center justify-center z-20"
+                className="fixed inset-0 bg-[var(--bg)]/95 backdrop-blur-md flex items-center justify-center z-[70]"
                 style={{
                     animation: 'fadeIn 0.3s ease-out',
                     overscrollBehavior: 'contain',
@@ -86,20 +88,22 @@ export function SafetyTimerBanner({
                         {t('safety.breakMessageChild')}
                     </p>
                     <div className="flex flex-col gap-3 pt-2">
+                        {canExtend && (
+                            <AppButton
+                                variant="cta"
+                                size="md"
+                                className="w-full"
+                                autoFocus
+                                onClick={() => handleClose(onExtend)}
+                                onKeyDown={(e) =>
+                                    e.key === 'Escape' && handleClose(onFinish)
+                                }
+                            >
+                                {t('safety.extend')}
+                            </AppButton>
+                        )}
                         <AppButton
-                            variant="cta"
-                            size="md"
-                            className="w-full"
-                            autoFocus
-                            onClick={() => handleClose(onExtend)}
-                            onKeyDown={(e) =>
-                                e.key === 'Escape' && handleClose(onFinish)
-                            }
-                        >
-                            {t('safety.extend')}
-                        </AppButton>
-                        <AppButton
-                            variant="outline"
+                            variant={canExtend ? 'outline' : 'cta'}
                             size="md"
                             className="w-full"
                             onClick={() => handleClose(onFinish)}

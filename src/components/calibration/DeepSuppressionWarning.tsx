@@ -7,8 +7,8 @@ interface Props {
 
 /**
  * Shown when the suppression test detects deep suppression
- * (balancePoint > 80). Recommends consulting an ophthalmologist.
- * Does NOT block access to therapy — the user can always continue.
+ * (suppressionDepth > 80, i.e., balancePoint < 20). Recommends consulting an
+ * ophthalmologist. Does NOT block access to therapy — the user can always continue.
  */
 export function DeepSuppressionWarning({ onContinue }: Props) {
     return (

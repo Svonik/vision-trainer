@@ -73,14 +73,19 @@ export const stepControl = (
     deltaMs: number,
 ): ControlState => {
     const dt = safeDt(deltaMs);
-    const clampedCmd = clampNumber(commandVx, -config.maxSpeed, config.maxSpeed);
+    const clampedCmd = clampNumber(
+        commandVx,
+        -config.maxSpeed,
+        config.maxSpeed,
+    );
 
     // Frame-rate-independent low-pass toward the command → no slippery overshoot.
+    const effectiveDeltaMs = dt * 1000;
     const alpha =
-        1 - Math.pow(1 - config.smoothing, deltaMs / REFERENCE_FRAME_MS);
-    let vx = state.vx + (clampedCmd - state.vx) * alpha;
+        1 - (1 - config.smoothing) ** (effectiveDeltaMs / REFERENCE_FRAME_MS);
+    const vx = state.vx + (clampedCmd - state.vx) * alpha;
 
-    let x = state.x + vx * dt;
+    const x = state.x + vx * dt;
 
     if (x <= config.minX) {
         return { x: config.minX, vx: 0 };

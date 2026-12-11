@@ -366,15 +366,35 @@ export default class TetrisGameScene extends DichopticScene {
         this.safetyExtendHandler = () => {
             if (this.safetyTimer?.canExtend()) {
                 this.safetyTimer.extend();
+                this.safetyTimer.resume();
                 this.isPaused = false;
+                if (this.pauseOverlay) {
+                    this.pauseOverlay.forEach((el) => el.destroy());
+                    this.pauseOverlay = null;
+                }
+                if (this.pendingLineClearRows) {
+                    this.finishPendingLineClear();
+                }
+            }
+        };
+        this.reactPauseHandler = (data) => {
+            if (
+                data?.source === 'react' &&
+                this.safetyTimer &&
+                !this.countdownActive &&
+                !this.gameOver &&
+                !this.gameEnded
+            ) {
+                this.togglePause();
             }
         };
 
         EventBus.on('start-tetris-game', this.startGameHandler);
         EventBus.on('safety-finish', this.safetyFinishHandler);
         EventBus.on('safety-extend', this.safetyExtendHandler);
+        EventBus.on('toggle-pause', this.reactPauseHandler);
 
-        this.events.on('shutdown', this.shutdown, this);
+        this.registerLifecycleCleanup(() => this.shutdown());
 
         EventBus.emit('current-scene-ready', this);
     }
@@ -430,9 +450,12 @@ export default class TetrisGameScene extends DichopticScene {
         this.level = 1;
         this.gameOver = false;
         this.isPaused = true; // freeze during countdown
+        this.countdownActive = true;
         this.gameEnded = false;
         this.pauseOverlay = null;
         this.flashingRows = null;
+        this.pendingLineClearRows = null;
+        this.lineClearTimer = null;
 
         // Frame (both eyes)
         GameVisuals.drawBgGrid(this, fx, fy, fw, fh);
@@ -544,15 +567,34 @@ export default class TetrisGameScene extends DichopticScene {
         const protocol = getProtocol(calibration.age_group || '8-12');
         this.safetyTimer = createSafetyTimer({
             onWarning: () =>
-                EventBus.emit('safety-timer-warning', { type: 'warning' }),
-            onBreak: () =>
-                EventBus.emit('safety-timer-warning', { type: 'break' }),
+                EventBus.emit('safety-timer-warning', {
+                    type: 'warning',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                }),
+            onBreak: () => {
+                if (!this.isPaused) {
+                    this.isPaused = true;
+                    this.safetyTimer?.pause();
+                }
+                EventBus.emit('safety-timer-warning', {
+                    type: 'break',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                });
+            },
             protocol,
+            initialElapsedMs: this.settings.sessionElapsedMs ?? 0,
         });
 
         // Tab blur → auto-pause (named handler for cleanup)
         this.blurHandler = () => {
-            if (!this.isPaused) this.togglePause();
+            if (
+                !this.isPaused &&
+                !this.countdownActive &&
+                !this.gameOver &&
+                !this.gameEnded
+            ) {
+                this.togglePause();
+            }
         };
         this.game.events.on('blur', this.blurHandler);
 
@@ -565,6 +607,8 @@ export default class TetrisGameScene extends DichopticScene {
         const cx = this.field.x + this.field.w / 2;
         const cy = this.field.y + this.field.h / 2;
         GameVFX.countdown(this, cx, cy, () => {
+            this.countdownActive = false;
+            if (!this.scene.isActive() || this.gameEnded) return;
             this.isPaused = false;
             this.input.setDefaultCursor('none');
             this.safetyTimer.start();
@@ -605,6 +649,7 @@ export default class TetrisGameScene extends DichopticScene {
 
         // Check game over: if spawn position overlaps existing board cells
         if (!this.isValidPosition(cells)) {
+            this.recordDichopticTrial(false);
             this.endGame();
             return;
         }
@@ -676,19 +721,34 @@ export default class TetrisGameScene extends DichopticScene {
 
     lockPiece() {
         if (!this.activePiece) return;
-        for (const [c, r] of this.activePiece.cells) {
+        const pieceCells = this.activePiece.cells;
+        for (const [c, r] of pieceCells) {
             if (r >= 0 && r < ROWS && c >= 0 && c < COLS) {
                 this.board[r][c] = 'placed';
             }
         }
+        // Evaluate placement quality before clearing: did locking create an enclosed
+        // hole directly beneath any placed cell or stack into top-out danger?
+        let createdHoleOrDanger = false;
+        for (const [c, r] of pieceCells) {
+            if (r <= 2) {
+                createdHoleOrDanger = true;
+                break;
+            }
+            if (r >= 0 && r + 1 < ROWS && this.board[r + 1][c] === null) {
+                createdHoleOrDanger = true;
+                break;
+            }
+        }
+
         this.piecesPlaced++;
         this.holdUsed = false; // allow hold again after lock
         SynthSounds.tick();
         this.activePiece = null;
-        this.checkLines();
+        this.checkLines(createdHoleOrDanger);
     }
 
-    checkLines() {
+    checkLines(createdHoleOrDanger = false) {
         const fullRows = [];
         for (let r = 0; r < ROWS; r++) {
             if (this.board[r].every((cell) => cell !== null)) {
@@ -697,23 +757,40 @@ export default class TetrisGameScene extends DichopticScene {
         }
 
         if (fullRows.length === 0) {
-            this.recordDichopticTrial(false);
+            this.recordDichopticTrial(!createdHoleOrDanger);
             this.spawnPiece();
             return;
         }
 
         // Flash animation then clear
         this.flashingRows = fullRows;
+        this.pendingLineClearRows = fullRows;
         this.drawAll(); // draw with flash
 
-        this.time.delayedCall(200, () => {
-            // Skip if paused or game already ended to avoid running during pause
-            if (this.isPaused || this.gameOver) return;
-            this.clearLines(fullRows);
-            this.flashingRows = null;
-            this.drawAll(); // immediately render cleared board
-            this.spawnPiece();
+        this.lineClearTimer = this.time.delayedCall(200, () => {
+            this.finishPendingLineClear();
         });
+    }
+
+    finishPendingLineClear() {
+        if (
+            !this.pendingLineClearRows ||
+            this.isPaused ||
+            this.gameOver ||
+            this.gameEnded
+        ) {
+            return;
+        }
+        const rows = this.pendingLineClearRows;
+        this.pendingLineClearRows = null;
+        if (this.lineClearTimer) {
+            this.lineClearTimer.remove(false);
+            this.lineClearTimer = null;
+        }
+        this.clearLines(rows);
+        this.flashingRows = null;
+        this.drawAll(); // immediately render cleared board
+        this.spawnPiece();
     }
 
     clearLines(rows) {
@@ -873,8 +950,8 @@ export default class TetrisGameScene extends DichopticScene {
                 g.fillRect(ox + c * cs + 1, oy + r * cs + 1, cs - 2, cs - 2);
             }
         }
-        // Inner highlight strip
-        g.fillStyle(this.activeColor, Math.min(this.activeAlpha * 1.25, 1));
+        // Inner highlight strip capped at clinical activeAlpha
+        g.fillStyle(this.activeColor, this.activeAlpha);
         for (const [c, r] of this.activePiece.cells) {
             if (r >= 0) {
                 g.fillRect(ox + c * cs + 2, oy + r * cs + 2, cs - 4, 2);
@@ -1006,6 +1083,7 @@ export default class TetrisGameScene extends DichopticScene {
             };
 
             if (!this.isValidPosition(cells)) {
+                this.recordDichopticTrial(false);
                 this.endGame();
                 return;
             }
@@ -1019,9 +1097,17 @@ export default class TetrisGameScene extends DichopticScene {
     update(_time, delta) {
         if (this.gameOver) return;
         // ESC to toggle pause
-        if (this.escKey && Phaser.Input.Keyboard.JustDown(this.escKey)) {
+        if (
+            this.escKey &&
+            Phaser.Input.Keyboard.JustDown(this.escKey) &&
+            !this.countdownActive &&
+            !this.gameEnded
+        ) {
             this.togglePause();
             return;
+        }
+        if (this.safetyTimer) {
+            this.emitTimerTick(this.safetyTimer.getElapsedMs());
         }
         if (this.isPaused) return;
         if (!this.activePiece) return;
@@ -1146,6 +1232,10 @@ export default class TetrisGameScene extends DichopticScene {
     updateFellowEyeAlpha(alpha) {
         // Update active piece (fellow eye) alpha — placed cells (amblyopic eye) stay at 1.0
         this.activeAlpha = alpha;
+        if (this.ghostGraphics && this.activeGraphics) {
+            this.drawGhost();
+            this.drawActive();
+        }
     }
 
     togglePause() {
@@ -1161,6 +1251,9 @@ export default class TetrisGameScene extends DichopticScene {
                 this.pauseOverlay.forEach((el) => el.destroy());
                 this.pauseOverlay = null;
             }
+            if (this.pendingLineClearRows) {
+                this.finishPendingLineClear();
+            }
         }
     }
 
@@ -1170,18 +1263,22 @@ export default class TetrisGameScene extends DichopticScene {
 
         const bg = this.add
             .rectangle(cx, cy, 300, 200, COLORS.BLACK, 0.85)
-            .setStrokeStyle(2, COLORS.GRAY);
+            .setStrokeStyle(2, COLORS.GRAY)
+            .setDepth(1000)
+            .setInteractive();
         const title = this.add
             .text(cx, cy - 50, t('game.pause'), {
                 fontSize: '24px',
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1001);
 
         const resumeBtn = this.add
             .rectangle(cx, cy + 10, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const resumeText = this.add
             .text(cx, cy + 10, t('game.resume'), {
@@ -1189,12 +1286,17 @@ export default class TetrisGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
-        resumeBtn.on('pointerup', () => this.togglePause());
+            .setOrigin(0.5)
+            .setDepth(1002);
+        resumeBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.togglePause();
+        });
 
         const quitBtn = this.add
             .rectangle(cx, cy + 60, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const quitText = this.add
             .text(cx, cy + 60, t('game.quit'), {
@@ -1202,8 +1304,12 @@ export default class TetrisGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
-        quitBtn.on('pointerup', () => this.endGame());
+            .setOrigin(0.5)
+            .setDepth(1002);
+        quitBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.endGame();
+        });
 
         this.pauseOverlay = [
             bg,
@@ -1222,6 +1328,10 @@ export default class TetrisGameScene extends DichopticScene {
 
         SynthSounds.gameOver();
         if (this.safetyTimer) this.safetyTimer.stop();
+        if (this.lineClearTimer) {
+            this.lineClearTimer.remove(false);
+            this.lineClearTimer = null;
+        }
 
         const result = {
             game: 'tetris',
@@ -1233,9 +1343,12 @@ export default class TetrisGameScene extends DichopticScene {
             total_spawned: this.piecesPlaced,
             hit_rate:
                 this.piecesPlaced > 0
-                    ? Math.round(
-                          (this.linesCleared / this.piecesPlaced) * 100,
-                      ) / 100
+                    ? Math.min(
+                          1,
+                          Math.round(
+                              (this.linesCleared / this.piecesPlaced) * 100,
+                          ) / 100,
+                      )
                     : 0,
             contrast_left: this.settings.contrastLeft,
             contrast_right: this.settings.contrastRight,
@@ -1255,6 +1368,11 @@ export default class TetrisGameScene extends DichopticScene {
         EventBus.removeListener('start-tetris-game', this.startGameHandler);
         EventBus.removeListener('safety-finish', this.safetyFinishHandler);
         EventBus.removeListener('safety-extend', this.safetyExtendHandler);
+        EventBus.removeListener('toggle-pause', this.reactPauseHandler);
+        if (this.lineClearTimer) {
+            this.lineClearTimer.remove(false);
+            this.lineClearTimer = null;
+        }
         if (this.safetyTimer) this.safetyTimer.stop();
         if (this.blurHandler) this.game.events.off('blur', this.blurHandler);
         this.input.setDefaultCursor('default');

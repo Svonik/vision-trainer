@@ -11,6 +11,16 @@ vi.mock('react-router', async () => {
 
 vi.mock('../../src/modules/storage', () => ({
     getSessions: vi.fn(() => []),
+    getCalibration: vi.fn(() => ({
+        suppression_passed: true,
+        deep_suppression: false,
+        last_calibrated: null,
+        glasses_type: 'red-cyan',
+        age_group: '8-12',
+        weak_eye: 'left',
+        amblyopia_type: 'unspecified',
+    })),
+    getSuppressionHistory: vi.fn(() => []),
 }));
 
 vi.mock('../../src/modules/sessionCache', () => ({

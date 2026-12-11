@@ -56,12 +56,6 @@ function randomChannel(): boolean {
     return Math.random() < 0.5;
 }
 
-interface CellData {
-    readonly tileValue: number;
-    readonly canUpgrade: boolean;
-    readonly isColorA: boolean;
-}
-
 interface TileSprite {
     bg: Phaser.GameObjects.Rectangle;
     label: Phaser.GameObjects.Text;
@@ -85,15 +79,31 @@ export default class Game2048Scene extends DichopticScene {
         this.safetyExtendHandler = () => {
             if (this.safetyTimer?.canExtend()) {
                 this.safetyTimer.extend();
+                this.safetyTimer.resume();
                 this.isPaused = false;
+                if (this.pauseOverlay) {
+                    this.pauseOverlay.forEach((el) => el.destroy());
+                    this.pauseOverlay = null;
+                }
+            }
+        };
+        this.reactPauseHandler = (data) => {
+            if (
+                data?.source === 'react' &&
+                this.safetyTimer &&
+                !this.countdownActive &&
+                !this.gameEnded
+            ) {
+                this.togglePause();
             }
         };
 
         EventBus.on('start-game2048-game', this.startGameHandler);
         EventBus.on('safety-finish', this.safetyFinishHandler);
         EventBus.on('safety-extend', this.safetyExtendHandler);
+        EventBus.on('toggle-pause', this.reactPauseHandler);
 
-        this.events.on('shutdown', this.shutdown, this);
+        this.registerLifecycleCleanup(() => this.shutdown());
 
         EventBus.emit('current-scene-ready', this);
     }
@@ -192,10 +202,20 @@ export default class Game2048Scene extends DichopticScene {
         const protocol = getProtocol(calibration.age_group || '8-12');
         this.safetyTimer = createSafetyTimer({
             onWarning: () =>
-                EventBus.emit('safety-timer-warning', { type: 'warning' }),
-            onBreak: () =>
-                EventBus.emit('safety-timer-warning', { type: 'break' }),
+                EventBus.emit('safety-timer-warning', {
+                    type: 'warning',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                }),
+            onBreak: () => {
+                this.isPaused = true;
+                this.safetyTimer?.pause();
+                EventBus.emit('safety-timer-warning', {
+                    type: 'break',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                });
+            },
             protocol,
+            initialElapsedMs: this.settings.sessionElapsedMs ?? 0,
         });
 
         // Input: keyboard
@@ -207,14 +227,18 @@ export default class Game2048Scene extends DichopticScene {
 
         // Tab blur → auto-pause
         this.blurHandler = () => {
-            if (!this.isPaused) this.togglePause();
+            if (!this.isPaused && !this.countdownActive && !this.gameEnded) {
+                this.togglePause();
+            }
         };
         this.game.events.on('blur', this.blurHandler);
 
         // Countdown then start
         const ccx = fx + fw / 2;
         const ccy = fy + fh / 2;
+        this.countdownActive = true;
         GameVFX.countdown(this, ccx, ccy, () => {
+            this.countdownActive = false;
             if (!this.scene.isActive()) return;
             this.safetyTimer.start();
             this.addTile();
@@ -273,7 +297,7 @@ export default class Game2048Scene extends DichopticScene {
         const label = this.add
             .text(x, y, labelText, {
                 fontSize,
-                color: `rgba(${color === this.colorA ? '255,0,0' : '0,255,255'},${alpha})`,
+                color: `rgba(${color === COLORS.RED ? '255,0,0' : '0,255,255'},${alpha})`,
                 fontFamily: '"JetBrains Mono", "Courier New", monospace',
                 fontStyle: 'bold',
             })
@@ -320,9 +344,9 @@ export default class Game2048Scene extends DichopticScene {
         sprite.bg.setFillStyle(color, alpha * bgAlpha);
         sprite.bg.setStrokeStyle(2, color, alpha * 0.6);
 
-        // Update text color — build hex string from the eye color
+        // Update text color — build hex string from the exact RGB anaglyph color
         const colorHex =
-            color === this.colorA
+            color === COLORS.RED
                 ? `rgba(255,0,0,${alpha})`
                 : `rgba(0,255,255,${alpha})`;
         sprite.label.setStyle({ fontSize, color: colorHex, fontStyle: 'bold' });
@@ -358,14 +382,13 @@ export default class Game2048Scene extends DichopticScene {
     }
 
     handleKey(e: KeyboardEvent) {
-        if (this.isPaused) return;
-
-        // ESC to toggle pause
-        if (e.code === 'Escape') {
+        // ESC to toggle pause (must run even when paused so user can unpause)
+        if (e.code === 'Escape' && !this.countdownActive && !this.gameEnded) {
             this.togglePause();
             return;
         }
 
+        if (this.isPaused) return;
         if (!this.canMove) return;
 
         switch (e.code) {
@@ -470,8 +493,7 @@ export default class Game2048Scene extends DichopticScene {
                     ? this.grid[rowToWatch + rowSteps][colToWatch + colSteps]
                     : null;
                 if (
-                    dest &&
-                    dest.canUpgrade &&
+                    dest?.canUpgrade &&
                     src.canUpgrade &&
                     canMergeTiles(
                         { value: src.tileValue, isColorA: src.isColorA },
@@ -754,18 +776,21 @@ export default class Game2048Scene extends DichopticScene {
 
         const bg = this.add
             .rectangle(cx, cy, 300, 200, COLORS.BLACK, 0.85)
-            .setStrokeStyle(2, COLORS.GRAY);
+            .setStrokeStyle(2, COLORS.GRAY)
+            .setDepth(1000);
         const title = this.add
             .text(cx, cy - 50, t('game.pause'), {
                 fontSize: '24px',
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1001);
 
         const resumeBtn = this.add
             .rectangle(cx, cy + 10, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const resumeText = this.add
             .text(cx, cy + 10, t('game.resume'), {
@@ -773,12 +798,14 @@ export default class Game2048Scene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1002);
         resumeBtn.on('pointerup', () => this.togglePause());
 
         const quitBtn = this.add
             .rectangle(cx, cy + 60, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const quitText = this.add
             .text(cx, cy + 60, t('game.quit'), {
@@ -786,7 +813,8 @@ export default class Game2048Scene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1002);
         quitBtn.on('pointerup', () => this.endGame());
 
         this.pauseOverlay = [
@@ -802,12 +830,17 @@ export default class Game2048Scene extends DichopticScene {
     update() {
         if (!this.safetyTimer) return;
 
+        const elapsed = this.safetyTimer.getElapsedMs();
+        if (!this.isPaused && !this.gameEnded) {
+            this.emitTimerTick(elapsed);
+        }
+
         // HUD update
         if (this.hud) {
             GameVisuals.updateHUD(
                 this.hud,
                 1, // 2048 has no levels — always "1"
-                this.safetyTimer.getElapsedMs(),
+                elapsed,
                 `${this.score}`,
             );
         }
@@ -861,6 +894,7 @@ export default class Game2048Scene extends DichopticScene {
         EventBus.removeListener('start-game2048-game', this.startGameHandler);
         EventBus.removeListener('safety-finish', this.safetyFinishHandler);
         EventBus.removeListener('safety-extend', this.safetyExtendHandler);
+        EventBus.removeListener('toggle-pause', this.reactPauseHandler);
         if (this.safetyTimer) this.safetyTimer.stop();
         if (this.blurHandler) this.game.events.off('blur', this.blurHandler);
         if (this.input.keyboard)

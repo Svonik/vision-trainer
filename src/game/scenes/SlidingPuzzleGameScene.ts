@@ -114,6 +114,18 @@ function isPuzzleSolved(tiles: number[], gridSize: number): boolean {
     return tiles[totalTiles - 1] === 0;
 }
 
+function tileGoalManhattan(
+    value: number,
+    index: number,
+    gridSize: number,
+): number {
+    const goalIndex = value - 1;
+    const col = index % gridSize;
+    const row = Math.floor(index / gridSize);
+    const goalCol = goalIndex % gridSize;
+    const goalRow = Math.floor(goalIndex / gridSize);
+    return Math.abs(col - goalCol) + Math.abs(row - goalRow);
+}
 /**
  * Get the correct position value for a grid index.
  * Index 0 should have value 1, index 1 value 2, ..., last index value 0 (empty).
@@ -141,15 +153,31 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
         this.safetyExtendHandler = () => {
             if (this.safetyTimer?.canExtend()) {
                 this.safetyTimer.extend();
+                this.safetyTimer.resume();
                 this.isPaused = false;
+                if (this.pauseOverlay) {
+                    this.pauseOverlay.forEach((el) => el.destroy());
+                    this.pauseOverlay = null;
+                }
+            }
+        };
+        this.reactPauseHandler = (data) => {
+            if (
+                data?.source === 'react' &&
+                this.safetyTimer &&
+                !this.countdownActive &&
+                !this.gameEnded
+            ) {
+                this.togglePause();
             }
         };
 
         EventBus.on('start-slidingpuzzle-game', this.startGameHandler);
         EventBus.on('safety-finish', this.safetyFinishHandler);
         EventBus.on('safety-extend', this.safetyExtendHandler);
+        EventBus.on('toggle-pause', this.reactPauseHandler);
 
-        this.events.on('shutdown', this.shutdown, this);
+        this.registerLifecycleCleanup(() => this.shutdown());
 
         EventBus.emit('current-scene-ready', this);
     }
@@ -217,29 +245,49 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
         const protocol = getProtocol(calibration.age_group || '8-12');
         this.safetyTimer = createSafetyTimer({
             onWarning: () =>
-                EventBus.emit('safety-timer-warning', { type: 'warning' }),
-            onBreak: () =>
-                EventBus.emit('safety-timer-warning', { type: 'break' }),
+                EventBus.emit('safety-timer-warning', {
+                    type: 'warning',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                }),
+            onBreak: () => {
+                if (!this.isPaused) {
+                    this.isPaused = true;
+                    this.safetyTimer?.pause();
+                }
+                EventBus.emit('safety-timer-warning', {
+                    type: 'break',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                });
+            },
             protocol,
+            initialElapsedMs: this.settings.sessionElapsedMs ?? 0,
         });
 
-        this.isPaused = false;
+        this.escKey =
+            this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.ESC) ||
+            null;
+
+        this.isPaused = true;
+        this.countdownActive = true;
         this.pauseOverlay = null;
         this.gameEnded = false;
 
         // Tab blur -> auto-pause
         this.blurHandler = () => {
-            if (!this.isPaused) this.togglePause();
+            if (!this.isPaused && !this.countdownActive && !this.gameEnded) {
+                this.togglePause();
+            }
         };
         this.game.events.on('blur', this.blurHandler);
 
         const ccx = fx + fw / 2;
         const ccy = fy + fh / 2;
 
-        // Countdown then start
+        // Countdown then start (keep cursor visible for click-only puzzle)
         GameVFX.countdown(this, ccx, ccy, () => {
+            this.countdownActive = false;
             if (!this.scene.isActive()) return;
-            this.input.setDefaultCursor('none');
+            this.isPaused = false;
             this.safetyTimer.start();
         });
     }
@@ -297,7 +345,6 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
         }
     }
 
-
     drawTileBackground(bg, tileColor, tileAlpha, isHovered = false) {
         const halfSize = this.tileSize / 2;
         bg.clear();
@@ -325,7 +372,8 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
 
     redrawTileVisual(tileObject) {
         if (!tileObject) return;
-        const tileAlpha = tileObject.value % 2 === 1 ? this.alphaA : this.alphaB;
+        const tileAlpha =
+            tileObject.value % 2 === 1 ? this.alphaA : this.alphaB;
         this.drawTileBackground(
             tileObject.background,
             tileObject.tileColor,
@@ -369,28 +417,28 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
             .setAlpha(tileAlpha);
         container.add(text);
 
+        // Correct position indicator (subtle dot at bottom-right when in place)
+        const dot = this.add.circle(
+            halfSize - 8,
+            halfSize - 8,
+            3,
+            COLORS.WHITE,
+            0.3,
+        );
+        const correctVal = correctValueAt(index, this.gridSize);
+        dot.setVisible?.(value === correctVal);
+        container.add(dot);
+
         const tileObject = {
             container,
             value,
             background: bg,
             label: text,
+            solvedDot: dot,
             tileColor,
             isFellowEyeTile: isOdd,
             isHovered: false,
         };
-
-        // Correct position indicator (subtle dot at bottom-right when in place)
-        const correctVal = correctValueAt(index, this.gridSize);
-        if (value === correctVal) {
-            const dot = this.add.circle(
-                halfSize - 8,
-                halfSize - 8,
-                3,
-                COLORS.WHITE,
-                0.3,
-            );
-            container.add(dot);
-        }
 
         // Interactive hit area
         const hitArea = this.add
@@ -398,9 +446,13 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
             .setInteractive({ useHandCursor: true });
         container.add(hitArea);
 
+        // Look up the tile's LIVE index by value (never stale creation index)
         hitArea.on('pointerup', () => {
             if (!this.isPaused && !this.isAnimating && !this.gameEnded) {
-                this.onTileClick(index);
+                const liveIndex = this.tiles.indexOf(value);
+                if (liveIndex !== -1) {
+                    this.onTileClick(liveIndex);
+                }
             }
         });
 
@@ -479,10 +531,25 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
                 this.moves++;
                 this.movesText.setText(`Ходы: ${this.moves}`);
 
-                // Check if tile landed in correct position
+                // Update solved-position dot on moved tile
                 const isCorrect =
                     tileValue === correctValueAt(emptyIndex, this.gridSize);
-                this.recordDichopticTrial(isCorrect);
+                if (tileObj.solvedDot?.setVisible) {
+                    tileObj.solvedDot.setVisible(isCorrect);
+                }
+
+                // Trial accuracy: moving a tile closer to its solved slot counts as a hit
+                const distBefore = tileGoalManhattan(
+                    tileValue,
+                    tileIndex,
+                    this.gridSize,
+                );
+                const distAfter = tileGoalManhattan(
+                    tileValue,
+                    emptyIndex,
+                    this.gridSize,
+                );
+                this.recordDichopticTrial(distAfter < distBefore);
 
                 if (isCorrect) {
                     SynthSounds.score();
@@ -602,6 +669,7 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
         );
         EventBus.removeListener('safety-finish', this.safetyFinishHandler);
         EventBus.removeListener('safety-extend', this.safetyExtendHandler);
+        EventBus.removeListener('toggle-pause', this.reactPauseHandler);
         if (this.safetyTimer) this.safetyTimer.stop();
         if (this.blurHandler) this.game.events.off('blur', this.blurHandler);
         this.input.setDefaultCursor('default');
@@ -611,9 +679,18 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
         if (!this.safetyTimer) return;
 
         // ESC to toggle pause
-        if (this.escKey && Phaser.Input.Keyboard.JustDown(this.escKey)) {
+        if (
+            this.escKey &&
+            Phaser.Input.Keyboard.JustDown(this.escKey) &&
+            !this.countdownActive
+        ) {
             this.togglePause();
             return;
+        }
+
+        const elapsed = this.safetyTimer.getElapsedMs();
+        if (!this.isPaused && !this.gameEnded) {
+            this.emitTimerTick(elapsed);
         }
 
         // HUD update
@@ -621,7 +698,7 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
             GameVisuals.updateHUD(
                 this.hud,
                 this.level,
-                this.safetyTimer.getElapsedMs(),
+                elapsed,
                 `Ходы: ${this.moves}`,
             );
         }
@@ -631,11 +708,9 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
         this.isPaused = !this.isPaused;
         if (this.isPaused) {
             this.safetyTimer.pause();
-            this.input.setDefaultCursor('default');
             this.showPauseMenu();
         } else {
             this.safetyTimer.resume();
-            this.input.setDefaultCursor('none');
             if (this.pauseOverlay) {
                 this.pauseOverlay.forEach((el) => el.destroy());
                 this.pauseOverlay = null;
@@ -649,18 +724,21 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
 
         const bg = this.add
             .rectangle(cx, cy, 300, 200, COLORS.BLACK, 0.85)
-            .setStrokeStyle(2, COLORS.GRAY);
+            .setStrokeStyle(2, COLORS.GRAY)
+            .setDepth(1000);
         const title = this.add
             .text(cx, cy - 50, t('game.pause'), {
                 fontSize: '24px',
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1001);
 
         const resumeBtn = this.add
             .rectangle(cx, cy + 10, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const resumeText = this.add
             .text(cx, cy + 10, t('game.resume'), {
@@ -668,12 +746,14 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1002);
         resumeBtn.on('pointerup', () => this.togglePause());
 
         const quitBtn = this.add
             .rectangle(cx, cy + 60, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const quitText = this.add
             .text(cx, cy + 60, t('game.quit'), {
@@ -681,7 +761,8 @@ export default class SlidingPuzzleGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1002);
         quitBtn.on('pointerup', () => this.endGame(false));
 
         this.pauseOverlay = [

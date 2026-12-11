@@ -14,10 +14,7 @@ export const NAV_ITEMS: NavItem[] = [
     { route: '/settings', labelKey: 'tabs.settings', icon: Settings },
 ];
 
-export function isRouteActive(
-    route: string,
-    currentPath: string,
-): boolean {
+export function isRouteActive(route: string, currentPath: string): boolean {
     if (route === '/mode-select') {
         return (
             currentPath === '/mode-select' ||

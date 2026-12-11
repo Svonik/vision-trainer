@@ -4,17 +4,19 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { AppButton } from '@/components/AppButton';
 import { MathGate } from '@/components/MathGate';
-import { GAME_SCENE_MAP, START_EVENT_MAP } from '@/config/gameScenes';
+import { GAME_SCENE_MAP, getStartEvent } from '@/config/gameScenes';
 import { formatTime } from '@/lib/formatTime';
+import type { SessionResult } from '@/modules/gameState';
 import type { WellnessLevel } from '@/modules/wellnessCheck';
 import { shouldAlertDoctor } from '@/modules/wellnessCheck';
+import { LandscapePrompt } from '../components/LandscapePrompt';
 import { PhaserErrorBoundary } from '../components/PhaserErrorBoundary';
 import { PhaserLoadingScreen } from '../components/PhaserLoadingScreen';
 import { SafetyTimerBanner } from '../components/SafetyTimerBanner';
 import { SessionSummaryCard } from '../components/SessionSummaryCard';
 import { WellnessPreCheck } from '../components/WellnessPreCheck';
 import { type IRefPhaserGame, PhaserGame } from '../game/PhaserGame';
-import { typedEventBus } from '../game/TypedEventBus';
+import { type GameSettings, typedEventBus } from '../game/TypedEventBus';
 import { t } from '../modules/i18n';
 import {
     addCachedSession,
@@ -28,20 +30,9 @@ import {
 } from '../modules/sessionSummary';
 import { getDefaultSettings, saveDefaultSettings } from '../modules/storage';
 
-interface GameResult {
-    game: string;
-    hit_rate: number;
-    duration_s: number;
-    caught?: number;
-    total_spawned?: number;
-    contrast_left?: number;
-    contrast_right?: number;
-    speed?: string;
-    [key: string]: unknown;
-}
-
 interface TransitionScreenProps {
     completedIndex: number;
+    total: number;
     nextGameId: string;
     onContinue: () => void;
     countdown: number;
@@ -49,11 +40,11 @@ interface TransitionScreenProps {
 
 function TransitionScreen({
     completedIndex,
+    total,
     nextGameId,
     onContinue,
     countdown,
 }: TransitionScreenProps) {
-    const total = 3;
     return (
         <motion.div
             initial={{ opacity: 0 }}
@@ -146,15 +137,15 @@ export function TrainingPlayPage() {
     const navigate = useNavigate();
 
     const sessionGames: string[] = location.state?.sessionGames ?? [];
-    const settings = location.state?.settings;
+    const settings = location.state?.settings as GameSettings | undefined;
 
     const [currentGameIndex, setCurrentGameIndex] = useState(0);
-    const [completedResults, setCompletedResults] = useState<GameResult[]>([]);
     const [showTransition, setShowTransition] = useState(false);
     const [transitionCountdown, setTransitionCountdown] = useState(5);
-    const [safetyWarning, setSafetyWarning] = useState<{ type: string } | null>(
-        null,
-    );
+    const [safetyWarning, setSafetyWarning] = useState<{
+        type: string;
+        canExtend?: boolean;
+    } | null>(null);
     const [elapsedMs, setElapsedMs] = useState<number | null>(null);
     const [instanceKey, setInstanceKey] = useState(() => Date.now());
     const [showSummary, setShowSummary] = useState(false);
@@ -170,8 +161,15 @@ export function TrainingPlayPage() {
     const [wellnessLevel, setWellnessLevel] = useState<WellnessLevel | null>(
         null,
     );
-    const needsGate = shouldAlertDoctor(getCachedSessions());
+    const needsGate =
+        !location.state?.gatePassed && shouldAlertDoctor(getCachedSessions());
     const [gatePassed, setGatePassed] = useState(!needsGate);
+
+    const completedResultsRef = useRef<SessionResult[]>([]);
+    const fellowContrastRef = useRef<number>(
+        settings?.fellowEyeContrast ?? getDefaultSettings().fellowEyeContrast,
+    );
+    const sessionElapsedRef = useRef<number>(0);
 
     // Ref tracks wellness level for use inside effect closures without
     // adding it to the dependency array (avoids listener teardown/re-add
@@ -241,11 +239,11 @@ export function TrainingPlayPage() {
         if (!currentGameId || showTransition) return;
 
         const targetScene = GAME_SCENE_MAP[currentGameId] ?? 'GameScene';
-        const startEvent = START_EVENT_MAP[currentGameId] ?? 'start-game';
+        const startEvent = getStartEvent(currentGameId);
 
-        const handleComplete = ({ result }: { result: GameResult }) => {
+        const handleComplete = ({ result }: { result: SessionResult }) => {
             const level = wellnessRef.current;
-            const resultWithWellness = level
+            const resultWithWellness: SessionResult = level
                 ? {
                       ...result,
                       wellness: {
@@ -256,19 +254,24 @@ export function TrainingPlayPage() {
                       },
                   }
                 : result;
-            if (result.fellow_contrast_end !== undefined) {
+            if (typeof result.fellow_contrast_end === 'number') {
+                fellowContrastRef.current = result.fellow_contrast_end;
                 const currentSettings = getDefaultSettings();
                 saveDefaultSettings({
                     ...currentSettings,
                     fellowEyeContrast: result.fellow_contrast_end,
                 });
             }
-            const resultWithMode = {
+            sessionElapsedRef.current += (result.duration_s ?? 0) * 1000;
+            const resultWithMode: SessionResult = {
                 ...resultWithWellness,
-                mode: 'training' as const,
+                mode: 'training',
             };
-            const updatedResults = [...completedResults, resultWithMode];
-            setCompletedResults(updatedResults);
+            const updatedResults = [
+                ...completedResultsRef.current,
+                resultWithMode,
+            ];
+            completedResultsRef.current = updatedResults;
             setElapsedMs(null);
 
             const sessions = getCachedSessions();
@@ -277,7 +280,7 @@ export function TrainingPlayPage() {
             setSummary(summaryData);
             setShowSummary(true);
 
-            if (currentGameIndex < 2) {
+            if (currentGameIndex < sessionGames.length - 1) {
                 setPendingAction(() => () => setShowTransition(true));
             } else {
                 setPendingAction(() => () => {
@@ -292,7 +295,7 @@ export function TrainingPlayPage() {
             navigate('/mode-select');
         };
 
-        const handleWarning = (data: { type: string }) => {
+        const handleWarning = (data: { type: string; canExtend?: boolean }) => {
             setSafetyWarning(data);
         };
 
@@ -302,13 +305,19 @@ export function TrainingPlayPage() {
                 return;
             }
             setLoading(false);
+            if (!settings) return;
+            const emitStart = () =>
+                typedEventBus.emit(startEvent, {
+                    ...settings,
+                    fellowEyeContrast: fellowContrastRef.current,
+                    sessionElapsedMs: sessionElapsedRef.current,
+                });
             // If wellness check already completed, start immediately.
             // Otherwise queue the start for when wellness is selected.
             if (wellnessRef.current !== null) {
-                typedEventBus.emit(startEvent, settings);
+                emitStart();
             } else {
-                pendingStartRef.current = () =>
-                    typedEventBus.emit(startEvent, settings);
+                pendingStartRef.current = emitStart;
             }
         };
 
@@ -334,8 +343,8 @@ export function TrainingPlayPage() {
     }, [
         currentGameId,
         currentGameIndex,
+        sessionGames.length,
         showTransition,
-        completedResults,
         navigate,
         settings,
     ]);
@@ -375,6 +384,7 @@ export function TrainingPlayPage() {
             <AnimatePresence>
                 <TransitionScreen
                     completedIndex={currentGameIndex}
+                    total={sessionGames.length}
                     nextGameId={nextGameId}
                     onContinue={handleAdvance}
                     countdown={transitionCountdown}
@@ -463,15 +473,18 @@ export function TrainingPlayPage() {
             {safetyWarning && (
                 <SafetyTimerBanner
                     type={safetyWarning.type}
+                    canExtend={safetyWarning.canExtend ?? true}
                     onExtend={() => {
                         typedEventBus.emit('safety-extend');
                         setSafetyWarning(null);
                     }}
                     onFinish={() => {
+                        setSafetyWarning(null);
                         typedEventBus.emit('safety-finish');
                     }}
                 />
             )}
+            <LandscapePrompt />
             <AnimatePresence>
                 {isPaused && (
                     <motion.div
@@ -515,6 +528,9 @@ export function TrainingPlayPage() {
                         <SessionSummaryCard
                             summary={summary}
                             onWellnessPost={updateLastSessionWellness}
+                            isTrainingInProgress={
+                                currentGameIndex < sessionGames.length - 1
+                            }
                             onContinue={() => {
                                 setShowSummary(false);
                                 if (pendingAction) {

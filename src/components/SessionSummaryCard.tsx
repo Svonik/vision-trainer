@@ -1,6 +1,10 @@
 import { useState } from 'react';
+import type { SessionResult } from '@/modules/gameState';
 import { t } from '@/modules/i18n';
-import { toLocalDateString } from '@/modules/scheduleTracker';
+import {
+    getAllCompletedDays,
+    toLocalDateString,
+} from '@/modules/scheduleTracker';
 import { getCachedSessions } from '@/modules/sessionCache';
 import type { SessionSummary } from '@/modules/sessionSummary';
 import {
@@ -17,21 +21,27 @@ interface SessionSummaryCardProps {
     readonly summary: SessionSummary;
     readonly onContinue: () => void;
     readonly onWellnessPost?: (eyeStrain: boolean, headache: boolean) => void;
+    readonly isTrainingInProgress?: boolean;
+}
+
+function isCourseGoalMet(sessions: readonly SessionResult[]): boolean {
+    const course = getActiveCourse();
+    if (!course) return false;
+    const courseTrainingSessions = sessions.filter(
+        (s) => s.mode === 'training' && s.timestamp >= course.startDate,
+    );
+    const completedDays = getAllCompletedDays(courseTrainingSessions).length;
+    const progress = getCourseProgress(course, completedDays);
+    return progress.completedSessions >= progress.targetSessions;
 }
 
 function getNextActionMessage(
-    sessions: readonly { timestamp: string; mode?: string }[],
+    sessions: readonly SessionResult[],
+    isTrainingInProgress = false,
 ): string {
-    const course = getActiveCourse();
-
-    // Course complete check (dose-based)
-    if (course) {
-        const trainingSessions = sessions.filter((s) => s.mode === 'training');
-        const progress = getCourseProgress(course, trainingSessions.length);
-        if (progress.completedSessions >= progress.targetSessions) {
-            completeCourse();
-            return t('next.course_complete');
-        }
+    // Course complete check (pure — side effect runs in handleContinue)
+    if (isCourseGoalMet(sessions)) {
+        return t('next.course_complete');
     }
 
     // Doctor alert takes priority over daily guidance
@@ -39,28 +49,26 @@ function getNextActionMessage(
         return t('next.see_doctor');
     }
 
-    // Check if today already has a session (the current one counts)
+    if (isTrainingInProgress) {
+        return t('training.continue');
+    }
+
+    // Check if today already has a session
     const today = toLocalDateString();
     const todayCount = sessions.filter(
         (s) => toLocalDateString(new Date(s.timestamp)) === today,
     ).length;
 
-    // If this is the first session today, goal is done
-    if (todayCount <= 1) {
+    if (todayCount >= 1) {
         return t('next.goal_done');
     }
 
     return t('next.play_more');
 }
 
-function getContinueButtonText(sessions: readonly { mode?: string }[]): string {
-    const course = getActiveCourse();
-    if (course) {
-        const trainingSessions = sessions.filter((s) => s.mode === 'training');
-        const progress = getCourseProgress(course, trainingSessions.length);
-        if (progress.completedSessions >= progress.targetSessions) {
-            return t('summary.view_results');
-        }
+function getContinueButtonText(sessions: readonly SessionResult[]): string {
+    if (isCourseGoalMet(sessions)) {
+        return t('summary.view_results');
     }
     return t('summary.continue');
 }
@@ -69,21 +77,47 @@ export function SessionSummaryCard({
     summary,
     onContinue,
     onWellnessPost,
+    isTrainingInProgress = false,
 }: SessionSummaryCardProps) {
     const [eyeStrain, setEyeStrain] = useState(false);
     const [headache, setHeadache] = useState(false);
     const sessions = getCachedSessions();
 
-    // Compute doctor alert including the CURRENT session's wellness toggles.
-    // The cached sessions don't yet reflect the user's toggle choices, so we
-    // account for them here: if the user reports adverse symptoms, bump the
-    // consecutive adverse count by 1; if not, the streak resets to 0.
+    // GamePage/TrainingPlayPage append the current session with
+    // postEyeStrain:false, postHeadache:false before showing this card. Project
+    // the user's live toggle state onto the latest session so adverse-symptom
+    // streaks and doctor alerts reflect the current session accurately.
     const hasCurrentAdverse = eyeStrain || headache;
-    const baseAdverseCount = getConsecutiveAdverseCount(sessions);
-    const effectiveAdverseCount = hasCurrentAdverse ? baseAdverseCount + 1 : 0;
+    const projectedSessions: readonly SessionResult[] =
+        sessions.length > 0
+            ? [
+                  ...sessions.slice(0, -1),
+                  {
+                      ...sessions[sessions.length - 1],
+                      wellness: {
+                          ...(sessions[sessions.length - 1].wellness ?? {
+                              preSession: 'okay' as const,
+                              timestamp: new Date().toISOString(),
+                          }),
+                          postEyeStrain: eyeStrain,
+                          postHeadache: headache,
+                      },
+                  },
+              ]
+            : sessions;
+    const effectiveAdverseCount =
+        sessions.length > 0
+            ? getConsecutiveAdverseCount(projectedSessions)
+            : hasCurrentAdverse
+              ? 1
+              : 0;
     const doctorAlert = effectiveAdverseCount >= 3;
-    const nextAction = getNextActionMessage(sessions);
-    const buttonText = getContinueButtonText(sessions);
+    const courseComplete = isCourseGoalMet(projectedSessions);
+    const nextAction = getNextActionMessage(
+        projectedSessions,
+        isTrainingInProgress,
+    );
+    const buttonText = getContinueButtonText(projectedSessions);
 
     const message =
         summary.stars === 3
@@ -94,6 +128,9 @@ export function SessionSummaryCard({
 
     const handleContinue = () => {
         onWellnessPost?.(eyeStrain, headache);
+        if (courseComplete) {
+            completeCourse();
+        }
         onContinue();
     };
 
@@ -122,14 +159,21 @@ export function SessionSummaryCard({
                     <div className="flex justify-between mb-1">
                         <span>{t('summary.contrast_progress')}</span>
                         <span className="font-bold">
-                            {Math.min(100, Math.max(0, Math.round(summary.contrastProgress)))}%
+                            {Math.min(
+                                100,
+                                Math.max(
+                                    0,
+                                    Math.round(summary.contrastProgress),
+                                ),
+                            )}
+                            %
                         </span>
                     </div>
                     <div className="w-full bg-[var(--border)] rounded-full h-2">
                         <div
                             className="bg-[var(--accent)] h-2 rounded-full transition-[width] duration-500"
                             style={{
-                                width: `${Math.min(100, summary.contrastProgress)}%`,
+                                width: `${Math.min(100, Math.max(0, summary.contrastProgress))}%`,
                             }}
                         />
                     </div>
@@ -199,7 +243,7 @@ function WellnessToggle({ label, value, onChange }: WellnessToggleProps) {
                             : 'bg-transparent text-[var(--text-secondary)] border border-[var(--border)] hover:border-[var(--accent)]/50'
                     }`}
                 >
-                    Нет
+                    {t('common.no')}
                 </button>
                 <button
                     type="button"
@@ -210,7 +254,7 @@ function WellnessToggle({ label, value, onChange }: WellnessToggleProps) {
                             : 'bg-transparent text-[var(--text-secondary)] border border-[var(--border)] hover:border-[var(--accent)]/50'
                     }`}
                 >
-                    Да
+                    {t('common.yes')}
                 </button>
             </div>
         </div>

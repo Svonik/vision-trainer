@@ -1,10 +1,18 @@
-// Therapy groups based on clinical research
+// Therapy groups based on clinical research (all 22 games represented)
 const THERAPY_GROUPS = {
-    warmup: ['balloonpop', 'catchmonsters'], // Saccades
-    tracking: ['frogger', 'pong'], // Smooth pursuit
-    fusionSimple: ['catcher', 'flappy'], // Basic binocular
+    warmup: ['balloonpop', 'catchmonsters', 'whackmole', 'shootinggallery'], // Saccades & localization
+    tracking: ['frogger', 'pong', 'runner', 'knifehit'], // Smooth pursuit & timing
+    fusionSimple: ['catcher', 'flappy', 'pacman', 'mazerunner'], // Basic binocular
     fusionComplex: ['breakout', 'invaders', 'asteroid'], // Advanced binocular
-    cognitive: ['memorytiles', 'snake', 'tetris'], // Memory + planning
+    cognitive: [
+        'memorytiles',
+        'snake',
+        'tetris',
+        'game2048',
+        'colorflood',
+        'match3',
+        'slidingpuzzle',
+    ], // Memory + planning
 } as const;
 
 type GroupName = keyof typeof THERAPY_GROUPS;
@@ -15,6 +23,10 @@ const ROTATING_GROUPS: GroupName[] = [
     'fusionComplex',
     'cognitive',
 ];
+
+function normalizeGameId(id: string): string {
+    return id === 'binocular-catcher' ? 'catcher' : id;
+}
 
 /**
  * Pick the least-recently-played game from a group, given session history.
@@ -27,7 +39,7 @@ function pickLeastRecent(
     // Build a map of gameId → last played timestamp (ms)
     const lastPlayed: Record<string, number> = {};
     for (const session of sessions) {
-        const gameId = session.game ?? '';
+        const gameId = normalizeGameId(session.game ?? '');
         const ts = session.timestamp
             ? new Date(session.timestamp).getTime()
             : 0;
@@ -47,11 +59,14 @@ function pickLeastRecent(
 }
 
 /**
- * Determine which rotating group to use for slot 3, based on session count.
+ * Determine which rotating group to use for slot 3, based on completed 3-game
+ * training sessions (prevents modulo-3 trapping on fusionSimple).
  * Rotates: fusionSimple → fusionComplex → cognitive → repeat
  */
 function getRotatingGroup(sessions: SessionRecord[]): GroupName {
-    const idx = sessions.length % ROTATING_GROUPS.length;
+    const trainingCount = sessions.filter((s) => s.mode !== 'freeplay').length;
+    const completedTriplets = Math.floor(trainingCount / 3);
+    const idx = completedTriplets % ROTATING_GROUPS.length;
     return ROTATING_GROUPS[idx];
 }
 
@@ -59,6 +74,7 @@ export interface SessionRecord {
     game?: string;
     timestamp?: string;
     hit_rate?: number;
+    mode?: 'training' | 'freeplay';
     /** @deprecated Use fellow_contrast_start/end */
     contrast_left?: number;
     /** @deprecated Use fellow_contrast_start/end */
@@ -99,4 +115,14 @@ export const GAME_TITLE_KEYS: Record<string, string> = {
     memorytiles: 'gameSelect.memorytiles.title',
     frogger: 'gameSelect.frogger.title',
     catchmonsters: 'gameSelect.catchmonsters.title',
+    whackmole: 'gameSelect.whackmole.title',
+    game2048: 'gameSelect.game2048.title',
+    knifehit: 'gameSelect.knifehit.title',
+    runner: 'gameSelect.runner.title',
+    colorflood: 'gameSelect.colorflood.title',
+    match3: 'gameSelect.match3.title',
+    slidingpuzzle: 'gameSelect.slidingpuzzle.title',
+    pacman: 'gameSelect.pacman.title',
+    mazerunner: 'gameSelect.mazerunner.title',
+    shootinggallery: 'gameSelect.shootinggallery.title',
 };

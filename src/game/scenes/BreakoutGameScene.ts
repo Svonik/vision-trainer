@@ -99,16 +99,32 @@ export default class BreakoutGameScene extends DichopticScene {
         this.safetyExtendHandler = () => {
             if (this.safetyTimer?.canExtend()) {
                 this.safetyTimer.extend();
+                this.safetyTimer.resume();
                 this.isPaused = false;
                 this.physics.resume();
+                if (this.pauseOverlay) {
+                    this.pauseOverlay.forEach((el) => el.destroy());
+                    this.pauseOverlay = null;
+                }
+            }
+        };
+        this.reactPauseHandler = (data) => {
+            if (
+                data?.source === 'react' &&
+                this.safetyTimer &&
+                !this.countdownActive &&
+                !this.gameEnded
+            ) {
+                this.togglePause();
             }
         };
 
         EventBus.on('start-breakout-game', this.startGameHandler);
         EventBus.on('safety-finish', this.safetyFinishHandler);
         EventBus.on('safety-extend', this.safetyExtendHandler);
+        EventBus.on('toggle-pause', this.reactPauseHandler);
 
-        this.events.on('shutdown', this.shutdown, this);
+        this.registerLifecycleCleanup(() => this.shutdown());
 
         EventBus.emit('current-scene-ready', this);
     }
@@ -153,7 +169,6 @@ export default class BreakoutGameScene extends DichopticScene {
         if (this.textures.exists('paddle')) {
             this.platform = this.add.image(ccx, py, 'paddle');
             this.platform.setTint(this.platformColor);
-            this.platform.setAlpha(this.platformAlpha);
             this.platform.setDisplaySize(pw, ph);
         } else {
             this.platform = this.add.rectangle(
@@ -162,7 +177,7 @@ export default class BreakoutGameScene extends DichopticScene {
                 pw,
                 ph,
                 this.platformColor,
-                this.platformAlpha,
+                1,
             );
         }
         this.physics.add.existing(this.platform, false);
@@ -178,7 +193,8 @@ export default class BreakoutGameScene extends DichopticScene {
         const ballRadius = fw * 0.0125;
         this.ballRadius = ballRadius;
         const ballStartY = py - ph / 2 - ballRadius - 2;
-        if (this.textures.exists('ball')) {
+        const useBallSprite = this.textures.exists('ball');
+        if (useBallSprite) {
             this.ball = this.add.image(ccx, ballStartY, 'ball');
             this.ball.setTint(this.ballColor);
             this.ball.setAlpha(this.ballAlpha);
@@ -193,7 +209,9 @@ export default class BreakoutGameScene extends DichopticScene {
             );
         }
         this.physics.add.existing(this.ball);
-        this.ball.body.setCircle(ballRadius);
+        this.ball.body.setCircle(
+            useBallSprite ? this.ball.width / 2 : ballRadius,
+        );
         this.ball.body.setBounce(1, 1);
         this.ball.body.setCollideWorldBounds(false);
         this.ballSpeed = BALL_SPEEDS[this.settings.speed] || 200;
@@ -202,12 +220,17 @@ export default class BreakoutGameScene extends DichopticScene {
         // Bricks (both eyes — gray)
         this.bricks = this.physics.add.staticGroup();
         this.level = 1;
+        this.totalBricksDestroyed = 0;
+        this.totalBricksSpawned = 0;
         this._spawnBricks();
 
         // Power-up state
         this.powerups = [];
         this.extraBalls = [];
         this.activePowerups = { wide: false, slow: false };
+        this.wideTimer = null;
+        this.slowTimer = null;
+        this.savedSlowSpeed = null;
 
         // Lives
         this.lives = MAX_LIVES;
@@ -242,7 +265,7 @@ export default class BreakoutGameScene extends DichopticScene {
             null,
             this,
         );
-        this.physics.add.collider(
+        this.brickCollider = this.physics.add.collider(
             this.ball,
             this.bricks,
             this.onBallHitBrick,
@@ -263,6 +286,7 @@ export default class BreakoutGameScene extends DichopticScene {
         this.platformVX = 0;
         this.pointerDragDX = 0;
         this.lastPointerX = null;
+        this.resumeGraceUntil = 0;
         this.input.on('pointermove', (pointer) => {
             if (this.isPaused) return;
             if (this.lastPointerX !== null) {
@@ -271,7 +295,15 @@ export default class BreakoutGameScene extends DichopticScene {
             this.lastPointerX = pointer.x;
         });
         this.input.on('pointerup', () => {
-            if (!this.ballLaunched && !this.isPaused) this.launchBall();
+            if (
+                !this.ballLaunched &&
+                !this.isPaused &&
+                !this.countdownActive &&
+                !this.gameEnded &&
+                this.time.now >= this.resumeGraceUntil
+            ) {
+                this.launchBall();
+            }
         });
 
         // Safety timer
@@ -279,20 +311,36 @@ export default class BreakoutGameScene extends DichopticScene {
         const protocol = getProtocol(calibration.age_group || '8-12');
         this.safetyTimer = createSafetyTimer({
             onWarning: () =>
-                EventBus.emit('safety-timer-warning', { type: 'warning' }),
-            onBreak: () =>
-                EventBus.emit('safety-timer-warning', { type: 'break' }),
+                EventBus.emit('safety-timer-warning', {
+                    type: 'warning',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                }),
+            onBreak: () => {
+                if (!this.isPaused) {
+                    this.isPaused = true;
+                    this.physics.pause();
+                    this.safetyTimer?.pause();
+                }
+                EventBus.emit('safety-timer-warning', {
+                    type: 'break',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                });
+            },
             protocol,
+            initialElapsedMs: this.settings.sessionElapsedMs ?? 0,
         });
 
         this.isPaused = true; // freeze during countdown
+        this.countdownActive = true;
         this.gameEnded = false;
         this.pauseOverlay = null;
         this.lastWallBounceTime = -WALL_BOUNCE_COOLDOWN_MS;
 
         // Tab blur → auto-pause (named handler for cleanup)
         this.blurHandler = () => {
-            if (!this.isPaused) this.togglePause();
+            if (!this.isPaused && !this.countdownActive && !this.gameEnded) {
+                this.togglePause();
+            }
         };
         this.game.events.on('blur', this.blurHandler);
 
@@ -302,6 +350,8 @@ export default class BreakoutGameScene extends DichopticScene {
         const cx = this.field.x + this.field.w / 2;
         const cy = this.field.y + this.field.h / 2;
         GameVFX.countdown(this, cx, cy, () => {
+            this.countdownActive = false;
+            if (!this.scene.isActive() || this.gameEnded) return;
             this.isPaused = false;
             this.input.setDefaultCursor('none');
             this.safetyTimer.start();
@@ -353,12 +403,30 @@ export default class BreakoutGameScene extends DichopticScene {
 
         this.totalBricks = brickCount;
         this.bricksDestroyed = 0;
+        this.totalBricksSpawned += brickCount;
+    }
+
+    _clearPowerupTimers() {
+        if (this.wideTimer) {
+            this.wideTimer.remove(false);
+            this.wideTimer = null;
+        }
+        if (this.slowTimer) {
+            this.slowTimer.remove(false);
+            this.slowTimer = null;
+        }
+        if (this.savedSlowSpeed !== null) {
+            this.ballSpeed = this.savedSlowSpeed;
+            this.savedSlowSpeed = null;
+        }
     }
 
     shutdown() {
         EventBus.removeListener('start-breakout-game', this.startGameHandler);
         EventBus.removeListener('safety-finish', this.safetyFinishHandler);
         EventBus.removeListener('safety-extend', this.safetyExtendHandler);
+        EventBus.removeListener('toggle-pause', this.reactPauseHandler);
+        this._clearPowerupTimers();
         if (this.safetyTimer) this.safetyTimer.stop();
         if (this.blurHandler) this.game.events.off('blur', this.blurHandler);
         this.input.setDefaultCursor('default');
@@ -366,7 +434,12 @@ export default class BreakoutGameScene extends DichopticScene {
 
     update(_time, delta) {
         // ESC to toggle pause
-        if (this.escKey && Phaser.Input.Keyboard.JustDown(this.escKey)) {
+        if (
+            this.escKey &&
+            Phaser.Input.Keyboard.JustDown(this.escKey) &&
+            !this.countdownActive &&
+            !this.gameEnded
+        ) {
             this.togglePause();
             return;
         }
@@ -559,14 +632,18 @@ export default class BreakoutGameScene extends DichopticScene {
         }
 
         // HUD update
-        if (this.safetyTimer && this.hud) {
-            GameVisuals.updateHUD(
-                this.hud,
-                this.level,
-                this.safetyTimer.getElapsedMs(),
-                `★ ${this.bricksDestroyed}/${this.totalBricks}`,
-                this.lives,
-            );
+        if (this.safetyTimer) {
+            const elapsed = this.safetyTimer.getElapsedMs();
+            this.emitTimerTick(elapsed);
+            if (this.hud) {
+                GameVisuals.updateHUD(
+                    this.hud,
+                    this.level,
+                    elapsed,
+                    `★ ${this.bricksDestroyed}/${this.totalBricks}`,
+                    this.lives,
+                );
+            }
         }
     }
 
@@ -621,6 +698,7 @@ export default class BreakoutGameScene extends DichopticScene {
         }
         brick.destroy();
         this.bricksDestroyed++;
+        this.totalBricksDestroyed++;
         if (this.hud)
             this.hud.scoreText.setText(
                 `★ ${this.bricksDestroyed}/${this.totalBricks}`,
@@ -649,7 +727,7 @@ export default class BreakoutGameScene extends DichopticScene {
 
         // Diamond sprite with label (both eyes — doesn't break dichoptic)
         const container = this.add.container(x, y);
-        let bg;
+        let bg = null;
         if (this.textures.exists('powerup-bg')) {
             bg = this.add.image(0, 0, 'powerup-bg');
             bg.setTint(0xffffff);
@@ -681,19 +759,28 @@ export default class BreakoutGameScene extends DichopticScene {
                     const newW = this.originalPlatformWidth * 1.5;
                     this.platformW = newW;
                     this.platform.setDisplaySize(newW, this.platformH);
-                    this.platform.body.setSize(newW, this.platformH);
-                    this.time.delayedCall(POWERUP_DURATIONS.wide, () => {
-                        this.activePowerups.wide = false;
-                        this.platformW = this.originalPlatformWidth;
-                        this.platform.setDisplaySize(
-                            this.originalPlatformWidth,
-                            this.platformH,
-                        );
-                        this.platform.body.setSize(
-                            this.originalPlatformWidth,
-                            this.platformH,
-                        );
-                    });
+                    this.platform.body.setSize(
+                        newW / (this.platform.scaleX || 1),
+                        this.platformH / (this.platform.scaleY || 1),
+                    );
+                    this.wideTimer = this.time.delayedCall(
+                        POWERUP_DURATIONS.wide,
+                        () => {
+                            this.wideTimer = null;
+                            if (!this.platform?.scene || this.gameEnded) return;
+                            this.activePowerups.wide = false;
+                            this.platformW = this.originalPlatformWidth;
+                            this.platform.setDisplaySize(
+                                this.originalPlatformWidth,
+                                this.platformH,
+                            );
+                            this.platform.body.setSize(
+                                this.originalPlatformWidth /
+                                    (this.platform.scaleX || 1),
+                                this.platformH / (this.platform.scaleY || 1),
+                            );
+                        },
+                    );
                 }
                 break;
             }
@@ -753,6 +840,7 @@ export default class BreakoutGameScene extends DichopticScene {
                 if (!this.activePowerups.slow) {
                     this.activePowerups.slow = true;
                     const savedSpeed = this.ballSpeed;
+                    this.savedSlowSpeed = savedSpeed;
                     this.ballSpeed *= 0.6;
                     // Slow all active balls
                     if (this.ball?.body) {
@@ -782,10 +870,15 @@ export default class BreakoutGameScene extends DichopticScene {
                             }
                         }
                     }
-                    this.time.delayedCall(POWERUP_DURATIONS.slow, () => {
-                        this.activePowerups.slow = false;
-                        this.ballSpeed = savedSpeed;
-                    });
+                    this.slowTimer = this.time.delayedCall(
+                        POWERUP_DURATIONS.slow,
+                        () => {
+                            this.slowTimer = null;
+                            this.activePowerups.slow = false;
+                            this.ballSpeed = savedSpeed;
+                            this.savedSlowSpeed = null;
+                        },
+                    );
                 }
                 break;
             }
@@ -839,6 +932,7 @@ export default class BreakoutGameScene extends DichopticScene {
             this.input.setDefaultCursor('default');
             this.showPauseMenu();
         } else {
+            this.resumeGraceUntil = this.time.now + 80;
             this.physics.resume();
             this.safetyTimer.resume();
             this.input.setDefaultCursor('none');
@@ -855,18 +949,22 @@ export default class BreakoutGameScene extends DichopticScene {
 
         const bg = this.add
             .rectangle(cx, cy, 300, 200, COLORS.BLACK, 0.85)
-            .setStrokeStyle(2, COLORS.GRAY);
+            .setStrokeStyle(2, COLORS.GRAY)
+            .setDepth(1000)
+            .setInteractive();
         const title = this.add
             .text(cx, cy - 50, t('game.pause'), {
                 fontSize: '24px',
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1001);
 
         const resumeBtn = this.add
             .rectangle(cx, cy + 10, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const resumeText = this.add
             .text(cx, cy + 10, t('game.resume'), {
@@ -874,12 +972,17 @@ export default class BreakoutGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
-        resumeBtn.on('pointerup', () => this.togglePause());
+            .setOrigin(0.5)
+            .setDepth(1002);
+        resumeBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.togglePause();
+        });
 
         const quitBtn = this.add
             .rectangle(cx, cy + 60, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const quitText = this.add
             .text(cx, cy + 60, t('game.quit'), {
@@ -887,8 +990,12 @@ export default class BreakoutGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
-        quitBtn.on('pointerup', () => this.endGame(false));
+            .setOrigin(0.5)
+            .setDepth(1002);
+        quitBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.endGame(false);
+        });
 
         this.pauseOverlay = [
             bg,
@@ -903,6 +1010,7 @@ export default class BreakoutGameScene extends DichopticScene {
     nextLevel() {
         this.level++;
         this.isPaused = true;
+        this.physics.pause();
 
         const cx = this.field.x + this.field.w / 2;
         const cy = this.field.y + this.field.h / 2;
@@ -929,6 +1037,8 @@ export default class BreakoutGameScene extends DichopticScene {
             hold: 1500,
             onComplete: () => {
                 levelText.destroy();
+                if (!this.scene.isActive() || this.gameEnded) return;
+                this.physics.resume();
                 this.isPaused = false;
                 this.resetForNextLevel();
             },
@@ -936,6 +1046,7 @@ export default class BreakoutGameScene extends DichopticScene {
     }
 
     resetForNextLevel() {
+        this._clearPowerupTimers();
         // Destroy existing bricks
         this.bricks.getChildren().forEach((brick) => {
             if (brick._visual) {
@@ -972,13 +1083,19 @@ export default class BreakoutGameScene extends DichopticScene {
             this.originalPlatformWidth,
             this.platformH,
         );
-        this.platform.body.setSize(this.originalPlatformWidth, this.platformH);
+        this.platform.body.setSize(
+            this.originalPlatformWidth / (this.platform.scaleX || 1),
+            this.platformH / (this.platform.scaleY || 1),
+        );
 
         // Spawn bricks with pattern for this level
         this._spawnBricks();
 
-        // Re-add collider for main ball against new bricks
-        this.physics.add.collider(
+        // Guard collider so resetForNextLevel never stacks duplicate colliders
+        if (this.brickCollider) {
+            this.physics.world.removeCollider(this.brickCollider);
+        }
+        this.brickCollider = this.physics.add.collider(
             this.ball,
             this.bricks,
             this.onBallHitBrick,
@@ -1017,8 +1134,9 @@ export default class BreakoutGameScene extends DichopticScene {
     endGame(won) {
         if (this.gameEnded) return;
         this.gameEnded = true;
+        this._clearPowerupTimers();
 
-        this.safetyTimer.stop();
+        this.safetyTimer?.stop();
 
         // Clean up extra balls
         if (this.extraBalls) {
@@ -1041,13 +1159,17 @@ export default class BreakoutGameScene extends DichopticScene {
         const result = {
             game: 'breakout',
             timestamp: new Date().toISOString(),
-            duration_s: Math.round(this.safetyTimer.getElapsedMs() / 1000),
-            caught: this.bricksDestroyed,
-            total_spawned: this.totalBricks,
+            duration_s: Math.round(
+                (this.safetyTimer?.getElapsedMs() ?? 0) / 1000,
+            ),
+            caught: this.totalBricksDestroyed,
+            total_spawned: this.totalBricksSpawned,
             hit_rate:
-                this.totalBricks > 0
+                this.totalBricksSpawned > 0
                     ? Math.round(
-                          (this.bricksDestroyed / this.totalBricks) * 100,
+                          (this.totalBricksDestroyed /
+                              this.totalBricksSpawned) *
+                              100,
                       ) / 100
                     : 0,
             contrast_left: this.settings.contrastLeft,

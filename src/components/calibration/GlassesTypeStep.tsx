@@ -11,10 +11,14 @@ interface Props {
 function GlassesIllustration({
     leftColor,
     rightColor,
+    variant,
 }: {
     leftColor: string;
     rightColor: string;
+    variant: string;
 }) {
+    const frameGradId = `frame-${variant}`;
+    const shineGradId = `lens-shine-${variant}`;
     return (
         <svg
             viewBox="0 0 300 140"
@@ -23,31 +27,29 @@ function GlassesIllustration({
             aria-hidden="true"
         >
             <defs>
-                <linearGradient
-                    id={`frame-${leftColor}`}
-                    x1="0"
-                    y1="0"
-                    x2="0"
-                    y2="1"
-                >
+                <linearGradient id={frameGradId} x1="0" y1="0" x2="0" y2="1">
                     <stop offset="0%" stopColor="#d1d5db" />
                     <stop offset="100%" stopColor="#9ca3af" />
                 </linearGradient>
+                <linearGradient id={shineGradId} x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0%" stopColor="#ffffff" stopOpacity="0.8" />
+                    <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+                </linearGradient>
                 {/* Glassmorphism filter for lenses */}
-                <filter id="lens-glow">
+                <filter id={`lens-glow-${variant}`}>
                     <feGaussianBlur in="SourceGraphic" stdDeviation="2" />
                 </filter>
             </defs>
             {/* Temples */}
             <path
                 d="M8 52 L38 56"
-                stroke={`url(#frame-${leftColor})`}
+                stroke={`url(#${frameGradId})`}
                 strokeWidth="5"
                 strokeLinecap="round"
             />
             <path
                 d="M292 52 L262 56"
-                stroke={`url(#frame-${leftColor})`}
+                stroke={`url(#${frameGradId})`}
                 strokeWidth="5"
                 strokeLinecap="round"
             />
@@ -59,7 +61,7 @@ function GlassesIllustration({
                 height="80"
                 rx="18"
                 fill="none"
-                stroke={`url(#frame-${leftColor})`}
+                stroke={`url(#${frameGradId})`}
                 strokeWidth="5"
             />
             <rect
@@ -69,13 +71,13 @@ function GlassesIllustration({
                 height="80"
                 rx="18"
                 fill="none"
-                stroke={`url(#frame-${leftColor})`}
+                stroke={`url(#${frameGradId})`}
                 strokeWidth="5"
             />
             {/* Bridge */}
             <path
                 d="M133 58 C140 48, 160 48, 167 58"
-                stroke={`url(#frame-${leftColor})`}
+                stroke={`url(#${frameGradId})`}
                 strokeWidth="5"
                 fill="none"
             />
@@ -94,7 +96,7 @@ function GlassesIllustration({
                 width="90"
                 height="72"
                 rx="15"
-                fill="url(#lens-shine)"
+                fill={`url(#${shineGradId})`}
                 opacity="0.15"
             />
             {/* Right lens — glass effect */}
@@ -112,7 +114,7 @@ function GlassesIllustration({
                 width="90"
                 height="72"
                 rx="15"
-                fill="url(#lens-shine)"
+                fill={`url(#${shineGradId})`}
                 opacity="0.15"
             />
             {/* Glare highlights — glassmorphism */}
@@ -191,6 +193,7 @@ export function GlassesTypeStep({ glassesType, onSelect }: Props) {
                 <GlassesIllustration
                     leftColor="rgba(220, 40, 40, 0.5)"
                     rightColor="rgba(6, 195, 220, 0.5)"
+                    variant="red-cyan"
                 />
             ),
         },
@@ -201,6 +204,7 @@ export function GlassesTypeStep({ glassesType, onSelect }: Props) {
                 <GlassesIllustration
                     leftColor="rgba(6, 195, 220, 0.5)"
                     rightColor="rgba(220, 40, 40, 0.5)"
+                    variant="cyan-red"
                 />
             ),
         },

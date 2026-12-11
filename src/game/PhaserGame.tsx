@@ -37,7 +37,6 @@ export function PhaserGame({ currentActiveScene, ref }: IProps) {
 
         return () => {
             cancelled = true;
-            EventBus.removeAllListeners();
             if (game.current) {
                 game.current.destroy(true);
                 game.current = null;

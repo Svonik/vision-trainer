@@ -37,7 +37,7 @@ export function WellnessPreCheck({
                             onClick={onSkipSession}
                             className="px-6 py-3 bg-[var(--border)] rounded-full text-[var(--text)] btn-press transition-colors"
                         >
-                            {t('wellness.okay')}
+                            {t('wellness.skip_today')}
                         </button>
                         <button
                             type="button"

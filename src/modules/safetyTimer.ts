@@ -5,6 +5,7 @@ interface SafetyTimerCallbacks {
     onWarning: () => void;
     onBreak: () => void;
     protocol?: TherapyProtocol;
+    initialElapsedMs?: number;
 }
 
 export interface SafetyTimer {
@@ -21,6 +22,7 @@ export const createSafetyTimer = ({
     onWarning,
     onBreak,
     protocol,
+    initialElapsedMs = 0,
 }: SafetyTimerCallbacks): SafetyTimer => {
     const sessionDurationMs =
         protocol?.sessionDurationMs ?? SAFETY.BREAK_TIME_MS;
@@ -28,6 +30,7 @@ export const createSafetyTimer = ({
         protocol?.warningBeforeMs ?? SAFETY.WARNING_BEFORE_MS;
     const extensionMs = protocol?.extensionMs ?? SAFETY.EXTENSION_MS;
     const maxExtensions = protocol?.maxExtensions ?? SAFETY.MAX_EXTENSIONS;
+    const baseElapsedMs = Math.max(0, initialElapsedMs);
 
     let startTime: number | null = null;
     let pausedAt: number | null = null;
@@ -39,9 +42,9 @@ export const createSafetyTimer = ({
     let intervalId: ReturnType<typeof setInterval> | null = null;
 
     const getElapsedMs = (): number => {
-        if (!startTime) return 0;
+        if (!startTime) return baseElapsedMs;
         const now = pausedAt || Date.now();
-        return now - startTime - totalPausedMs;
+        return baseElapsedMs + (now - startTime - totalPausedMs);
     };
 
     const stop = (): void => {
@@ -67,6 +70,7 @@ export const createSafetyTimer = ({
     };
 
     const start = (): void => {
+        stop();
         startTime = Date.now();
         pausedAt = null;
         totalPausedMs = 0;
@@ -95,7 +99,7 @@ export const createSafetyTimer = ({
     const extend = (): void => {
         if (canExtend()) {
             extensions += 1;
-            breakTimeMs += extensionMs;
+            breakTimeMs = Math.max(breakTimeMs, getElapsedMs()) + extensionMs;
             breakFired = false;
             warningFired = false;
             if (!intervalId) {

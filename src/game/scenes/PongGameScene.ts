@@ -28,7 +28,6 @@ export default class PongGameScene extends DichopticScene {
     }
 
     preload() {
-        this.load.image('paddle', 'assets/sprites/paddle.png');
         this.load.image('ball', 'assets/sprites/ball.png');
     }
 
@@ -45,16 +44,36 @@ export default class PongGameScene extends DichopticScene {
         this.safetyExtendHandler = () => {
             if (this.safetyTimer?.canExtend()) {
                 this.safetyTimer.extend();
+                this.safetyTimer.resume();
                 this.isPaused = false;
                 this.physics.resume();
+                if (this.pauseOverlay) {
+                    this.pauseOverlay.forEach((el) => el.destroy());
+                    this.pauseOverlay = null;
+                }
+                if (this.pendingServe && !this.ballActive && !this.gameEnded) {
+                    this.pendingServe = false;
+                    this.serveBall();
+                }
+            }
+        };
+        this.reactPauseHandler = (data) => {
+            if (
+                data?.source === 'react' &&
+                this.safetyTimer &&
+                !this.countdownActive &&
+                !this.gameEnded
+            ) {
+                this.togglePause();
             }
         };
 
         EventBus.on('start-pong-game', this.startGameHandler);
         EventBus.on('safety-finish', this.safetyFinishHandler);
         EventBus.on('safety-extend', this.safetyExtendHandler);
+        EventBus.on('toggle-pause', this.reactPauseHandler);
 
-        this.events.on('shutdown', this.shutdown, this);
+        this.registerLifecycleCleanup(() => this.shutdown());
 
         EventBus.emit('current-scene-ready', this);
     }
@@ -85,13 +104,17 @@ export default class PongGameScene extends DichopticScene {
         this.level = 1;
         this.playerScore = 0;
         this.aiScore = 0;
+        this.totalPlayerScore = 0;
+        this.totalAiScore = 0;
         this.volleyCount = 0;
         this.ballSpeed = BALL_SPEEDS[this.settings.speed] || 260;
         this.aiTracking = AI_TRACKING[this.settings.speed] || 0.6;
         this.isPaused = true; // freeze during countdown
+        this.countdownActive = true;
         this.gameEnded = false;
         this.pauseOverlay = null;
         this.ballActive = false;
+        this.pendingServe = false;
 
         this.buildField();
         this.buildPaddles();
@@ -104,15 +127,30 @@ export default class PongGameScene extends DichopticScene {
         const protocol = getProtocol(calibration.age_group || '8-12');
         this.safetyTimer = createSafetyTimer({
             onWarning: () =>
-                EventBus.emit('safety-timer-warning', { type: 'warning' }),
-            onBreak: () =>
-                EventBus.emit('safety-timer-warning', { type: 'break' }),
+                EventBus.emit('safety-timer-warning', {
+                    type: 'warning',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                }),
+            onBreak: () => {
+                if (!this.isPaused) {
+                    this.isPaused = true;
+                    this.physics.pause();
+                    this.safetyTimer?.pause();
+                }
+                EventBus.emit('safety-timer-warning', {
+                    type: 'break',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                });
+            },
             protocol,
+            initialElapsedMs: this.settings.sessionElapsedMs ?? 0,
         });
 
         // Tab blur → auto-pause (named handler for cleanup)
         this.blurHandler = () => {
-            if (!this.isPaused) this.togglePause();
+            if (!this.isPaused && !this.countdownActive && !this.gameEnded) {
+                this.togglePause();
+            }
         };
         this.game.events.on('blur', this.blurHandler);
 
@@ -122,12 +160,18 @@ export default class PongGameScene extends DichopticScene {
         const cx = this.field.x + this.field.w / 2;
         const cy = this.field.y + this.field.h / 2;
         GameVFX.countdown(this, cx, cy, () => {
+            this.countdownActive = false;
+            if (!this.scene.isActive() || this.gameEnded) return;
             this.isPaused = false;
             this.input.setDefaultCursor('none');
             this.safetyTimer.start();
             // Launch the ball after a short delay post-countdown
+            this.pendingServe = true;
             this.time.delayedCall(400, () => {
-                if (!this.isPaused) this.serveBall();
+                if (!this.isPaused && !this.gameEnded && this.pendingServe) {
+                    this.pendingServe = false;
+                    this.serveBall();
+                }
             });
         });
     }
@@ -166,54 +210,32 @@ export default class PongGameScene extends DichopticScene {
         const ph = fh * PADDLE_H_RATIO;
         const ccy = fy + fh / 2;
         const edgeOffset = fw * PADDLE_EDGE_RATIO;
-        // Store paddle dimensions for later reference (Image.width/height = texture, not display)
         this.paddleW = pw;
         this.paddleH = ph;
-        const usePaddleSprite = this.textures.exists('paddle');
 
-        // Left paddle — player — platformColor (one eye)
+        // Vertical anaglyph rectangles keep exact AABB alignment and pure hex colors
         const lx = fx + edgeOffset + pw / 2;
-        if (usePaddleSprite) {
-            this.playerPaddle = this.add.image(lx, ccy, 'paddle');
-            this.playerPaddle.setTint(this.platformColor);
-            this.playerPaddle.setAlpha(this.platformAlpha);
-            this.playerPaddle.setAngle(90);
-            // Proportional scale from long axis (ph), sprite is rotated 90°
-            const pScale = ph / this.playerPaddle.width;
-            this.playerPaddle.setScale(pScale);
-        } else {
-            this.playerPaddle = this.add.rectangle(
-                lx,
-                ccy,
-                pw,
-                ph,
-                this.platformColor,
-                this.platformAlpha,
-            );
-        }
+        this.playerPaddle = this.add.rectangle(
+            lx,
+            ccy,
+            pw,
+            ph,
+            this.platformColor,
+            1,
+        );
         this.physics.add.existing(this.playerPaddle, false);
         this.playerPaddle.body.setImmovable(true);
         this.setFellowEyeTargets(this.playerPaddle);
 
-        // Right paddle — AI — ballColor (other eye)
         const rx = fx + fw - edgeOffset - pw / 2;
-        if (usePaddleSprite) {
-            this.aiPaddle = this.add.image(rx, ccy, 'paddle');
-            this.aiPaddle.setTint(this.ballColor);
-            this.aiPaddle.setAlpha(this.ballAlpha);
-            this.aiPaddle.setAngle(90);
-            const aiScale = ph / this.aiPaddle.width;
-            this.aiPaddle.setScale(aiScale);
-        } else {
-            this.aiPaddle = this.add.rectangle(
-                rx,
-                ccy,
-                pw,
-                ph,
-                this.ballColor,
-                this.ballAlpha,
-            );
-        }
+        this.aiPaddle = this.add.rectangle(
+            rx,
+            ccy,
+            pw,
+            ph,
+            this.ballColor,
+            this.ballAlpha,
+        );
         this.physics.add.existing(this.aiPaddle, false);
         this.aiPaddle.body.setImmovable(true);
     }
@@ -224,9 +246,10 @@ export default class PongGameScene extends DichopticScene {
         this.ballR = ballR;
         const ccx = fx + fw / 2;
         const ccy = fy + fh / 2;
+        const useBallSprite = this.textures.exists('ball');
 
         // Ball — ballColor (amblyopic eye only) — sprite IS the visual, with physics circle
-        if (this.textures.exists('ball')) {
+        if (useBallSprite) {
             this.ball = this.add.image(ccx, ccy, 'ball');
             this.ball.setTint(this.ballColor);
             this.ball.setAlpha(this.ballAlpha);
@@ -242,7 +265,7 @@ export default class PongGameScene extends DichopticScene {
             );
         }
         this.physics.add.existing(this.ball);
-        this.ball.body.setCircle(ballR);
+        this.ball.body.setCircle(useBallSprite ? this.ball.width / 2 : ballR);
         this.ball.body.setCollideWorldBounds(false);
 
         // Colliders
@@ -322,12 +345,8 @@ export default class PongGameScene extends DichopticScene {
     }
 
     serveBall() {
-        // ESC to toggle pause
-        if (this.escKey && Phaser.Input.Keyboard.JustDown(this.escKey)) {
-            this.togglePause();
-            return;
-        }
-        if (this.isPaused) return; // guard: don't serve during pause
+        if (this.isPaused || this.gameEnded) return; // guard: don't serve during pause
+        this.pendingServe = false;
 
         if (this.serveHint) {
             this.serveHint.destroy();
@@ -415,6 +434,7 @@ export default class PongGameScene extends DichopticScene {
         if (this.ball.x - r <= fx) {
             this.ballActive = false;
             this.aiScore++;
+            this.totalAiScore++;
             SynthSounds.miss();
             this.aiScoreText.setText(String(this.aiScore));
             this.recordDichopticTrial(false);
@@ -426,6 +446,7 @@ export default class PongGameScene extends DichopticScene {
         if (this.ball.x + r >= fx + fw) {
             this.ballActive = false;
             this.playerScore++;
+            this.totalPlayerScore++;
             SynthSounds.score();
             this.playerScoreText.setText(String(this.playerScore));
             this.recordDichopticTrial(true);
@@ -446,11 +467,14 @@ export default class PongGameScene extends DichopticScene {
         this.ball.body.setVelocity(0, 0);
         this.ball.x = this.field.x + this.field.w / 2;
         this.ball.y = this.field.y + this.field.h / 2;
+        this.pendingServe = true;
         this.time.delayedCall(1000, () => {
-            if (!this.isPaused) this.serveBall();
+            if (!this.isPaused && !this.gameEnded && this.pendingServe) {
+                this.pendingServe = false;
+                this.serveBall();
+            }
         });
     }
-
 
     togglePause() {
         this.isPaused = !this.isPaused;
@@ -467,6 +491,10 @@ export default class PongGameScene extends DichopticScene {
                 this.pauseOverlay.forEach((el) => el.destroy());
                 this.pauseOverlay = null;
             }
+            if (this.pendingServe && !this.ballActive && !this.gameEnded) {
+                this.pendingServe = false;
+                this.serveBall();
+            }
         }
     }
 
@@ -476,18 +504,22 @@ export default class PongGameScene extends DichopticScene {
 
         const bg = this.add
             .rectangle(cx, cy, 300, 200, COLORS.BLACK, 0.85)
-            .setStrokeStyle(2, COLORS.GRAY);
+            .setStrokeStyle(2, COLORS.GRAY)
+            .setDepth(1000)
+            .setInteractive();
         const title = this.add
             .text(cx, cy - 50, t('game.pause'), {
                 fontSize: '24px',
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1001);
 
         const resumeBtn = this.add
             .rectangle(cx, cy + 10, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const resumeText = this.add
             .text(cx, cy + 10, t('game.resume'), {
@@ -495,12 +527,17 @@ export default class PongGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
-        resumeBtn.on('pointerup', () => this.togglePause());
+            .setOrigin(0.5)
+            .setDepth(1002);
+        resumeBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.togglePause();
+        });
 
         const quitBtn = this.add
             .rectangle(cx, cy + 60, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const quitText = this.add
             .text(cx, cy + 60, t('game.quit'), {
@@ -508,8 +545,12 @@ export default class PongGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
-        quitBtn.on('pointerup', () => this.endGame());
+            .setOrigin(0.5)
+            .setDepth(1002);
+        quitBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.endGame();
+        });
 
         this.pauseOverlay = [
             bg,
@@ -523,7 +564,12 @@ export default class PongGameScene extends DichopticScene {
 
     update(_time, delta) {
         // ESC to toggle pause
-        if (this.escKey && Phaser.Input.Keyboard.JustDown(this.escKey)) {
+        if (
+            this.escKey &&
+            Phaser.Input.Keyboard.JustDown(this.escKey) &&
+            !this.countdownActive &&
+            !this.gameEnded
+        ) {
             this.togglePause();
             return;
         }
@@ -566,19 +612,24 @@ export default class PongGameScene extends DichopticScene {
         }
 
         // HUD update
-        if (this.safetyTimer && this.hud) {
-            GameVisuals.updateHUD(
-                this.hud,
-                this.level,
-                this.safetyTimer.getElapsedMs(),
-                `${this.playerScore} : ${this.aiScore}`,
-            );
+        if (this.safetyTimer) {
+            const elapsed = this.safetyTimer.getElapsedMs();
+            this.emitTimerTick(elapsed);
+            if (this.hud) {
+                GameVisuals.updateHUD(
+                    this.hud,
+                    this.level,
+                    elapsed,
+                    `${this.playerScore} : ${this.aiScore}`,
+                );
+            }
         }
     }
 
     nextLevel() {
         this.level++;
         this.isPaused = true;
+        this.physics.pause();
         this.ballActive = false;
         this.ball.body.setVelocity(0, 0);
 
@@ -607,6 +658,8 @@ export default class PongGameScene extends DichopticScene {
             hold: 1500,
             onComplete: () => {
                 levelText.destroy();
+                if (!this.scene.isActive() || this.gameEnded) return;
+                this.physics.resume();
                 this.isPaused = false;
                 this.resetForNextLevel();
             },
@@ -620,8 +673,12 @@ export default class PongGameScene extends DichopticScene {
         this.aiScoreText.setText('0');
         this.ballSpeed += 30;
         this.aiTracking = Math.min(0.99, this.aiTracking + 0.03);
+        this.pendingServe = true;
         this.time.delayedCall(400, () => {
-            if (!this.isPaused) this.serveBall();
+            if (!this.isPaused && !this.gameEnded && this.pendingServe) {
+                this.pendingServe = false;
+                this.serveBall();
+            }
         });
     }
 
@@ -629,27 +686,29 @@ export default class PongGameScene extends DichopticScene {
         if (this.gameEnded) return;
         this.gameEnded = true;
 
-        this.safetyTimer.stop();
+        this.safetyTimer?.stop();
         SynthSounds.gameOver();
 
-        const total = this.playerScore + this.aiScore;
+        const total = this.totalPlayerScore + this.totalAiScore;
         const stats = this.getDichopticStats();
         const result = {
             game: 'pong',
             timestamp: new Date().toISOString(),
-            duration_s: Math.round(this.safetyTimer.getElapsedMs() / 1000),
-            caught: this.playerScore,
+            duration_s: Math.round(
+                (this.safetyTimer?.getElapsedMs() ?? 0) / 1000,
+            ),
+            caught: this.totalPlayerScore,
             total_spawned: total,
             hit_rate:
                 total > 0
-                    ? Math.round((this.playerScore / total) * 100) / 100
+                    ? Math.round((this.totalPlayerScore / total) * 100) / 100
                     : 0,
             contrast_left: this.settings.contrastLeft,
             contrast_right: this.settings.contrastRight,
             speed: this.settings.speed,
             eye_config: this.settings.eyeConfig,
-            player_score: this.playerScore,
-            ai_score: this.aiScore,
+            player_score: this.totalPlayerScore,
+            ai_score: this.totalAiScore,
             level: this.level,
             completed: false,
             fellow_contrast_start: stats.fellowContrastStart,
@@ -665,6 +724,7 @@ export default class PongGameScene extends DichopticScene {
         EventBus.removeListener('start-pong-game', this.startGameHandler);
         EventBus.removeListener('safety-finish', this.safetyFinishHandler);
         EventBus.removeListener('safety-extend', this.safetyExtendHandler);
+        EventBus.removeListener('toggle-pause', this.reactPauseHandler);
         if (this.safetyTimer) this.safetyTimer.stop();
         if (this.blurHandler) this.game.events.off('blur', this.blurHandler);
         this.input.setDefaultCursor('default');

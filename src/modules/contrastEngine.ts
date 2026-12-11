@@ -1,4 +1,4 @@
-import { clampFellowEyeContrast, CLINICAL_CONTRAST } from './constants';
+import { CLINICAL_CONTRAST, clampFellowEyeContrast } from './constants';
 
 export interface ContrastState {
     readonly fellowEyeContrast: number;

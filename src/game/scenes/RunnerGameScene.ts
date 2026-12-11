@@ -7,11 +7,7 @@ import { createSafetyTimer } from '../../modules/safetyTimer';
 import { getCalibration } from '../../modules/storage';
 import { getProtocol } from '../../modules/therapyProtocol';
 import { SynthSounds } from '../audio/SynthSounds';
-import {
-    CONTRAST_TWEEN_MS,
-    RUNNER_CHANNELS,
-    roleColor,
-} from '../dichoptic/winChannels';
+import { RUNNER_CHANNELS, roleColor } from '../dichoptic/winChannels';
 import { EventBus } from '../EventBus';
 import { GameVFX } from '../vfx/GameVFX';
 import { GameVisuals } from '../vfx/GameVisuals';
@@ -54,15 +50,32 @@ export default class RunnerGameScene extends DichopticScene {
         this.safetyExtendHandler = () => {
             if (this.safetyTimer?.canExtend()) {
                 this.safetyTimer.extend();
+                this.safetyTimer.resume();
                 this.isPaused = false;
+                if (this.pauseOverlay) {
+                    this.pauseOverlay.forEach((el) => el.destroy());
+                    this.pauseOverlay = null;
+                }
+            }
+        };
+        this.reactPauseHandler = (data) => {
+            if (
+                data?.source === 'react' &&
+                this.safetyTimer &&
+                !this.countdownActive &&
+                !this.gameOver &&
+                !this.gameEnded
+            ) {
+                this.togglePause();
             }
         };
 
         EventBus.on('start-runner-game', this.startGameHandler);
         EventBus.on('safety-finish', this.safetyFinishHandler);
         EventBus.on('safety-extend', this.safetyExtendHandler);
+        EventBus.on('toggle-pause', this.reactPauseHandler);
 
-        this.events.on('shutdown', this.shutdown, this);
+        this.registerLifecycleCleanup(() => this.shutdown());
 
         EventBus.emit('current-scene-ready', this);
     }
@@ -141,6 +154,7 @@ export default class RunnerGameScene extends DichopticScene {
         const runnerX = fx + fw * RUNNER_X_RATIO;
         const runnerStartY = this.groundY - runnerSize / 2;
         this.runner = { x: runnerX, y: runnerStartY, vy: 0, size: runnerSize };
+        // Pass alpha 1 to glowRect; setFellowEyeTargets applies fellowAlpha cleanly (avoids alpha^2)
         this.runnerVisual = GameVisuals.glowRect(
             this,
             runnerX,
@@ -148,7 +162,7 @@ export default class RunnerGameScene extends DichopticScene {
             runnerSize,
             runnerSize,
             this.runnerColor,
-            this.runnerAlpha,
+            1,
             3,
         );
         GameVisuals.pulse(this, this.runnerVisual, 0.94, 1.06, 500);
@@ -160,15 +174,16 @@ export default class RunnerGameScene extends DichopticScene {
         // Obstacles array
         this.obstacles = [];
         this.obstacleGraphics = [];
-        this.lastSpawnTime = 0;
+        this.obstacleSpawnElapsedMs = 0;
         this.nextSpawnDelay = this.randomSpawnDelay();
+        this.resumeGraceUntil = 0;
 
         // Coins (fellow eye) — mandatory for level progress
         this.coins = [];
         this.coinGraphics = [];
         this.coinsCollected = 0;
         this.levelCoins = 0;
-        this.lastCoinSpawn = 0;
+        this.coinSpawnElapsedMs = 0;
         this.nextCoinDelay = this.randomCoinDelay();
 
         // HUD (GRAY — both eyes)
@@ -186,7 +201,12 @@ export default class RunnerGameScene extends DichopticScene {
 
         // Input: click / tap to jump
         this.input.on('pointerup', () => {
-            if (this.isPaused || this.gameOver) return;
+            if (
+                this.isPaused ||
+                this.gameOver ||
+                this.time.now < this.resumeGraceUntil
+            )
+                return;
             this.jump();
         });
 
@@ -209,26 +229,43 @@ export default class RunnerGameScene extends DichopticScene {
         const protocol = getProtocol(calibration.age_group || '8-12');
         this.safetyTimer = createSafetyTimer({
             onWarning: () =>
-                EventBus.emit('safety-timer-warning', { type: 'warning' }),
-            onBreak: () =>
-                EventBus.emit('safety-timer-warning', { type: 'break' }),
+                EventBus.emit('safety-timer-warning', {
+                    type: 'warning',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                }),
+            onBreak: () => {
+                if (!this.isPaused) {
+                    this.isPaused = true;
+                    this.safetyTimer?.pause();
+                }
+                EventBus.emit('safety-timer-warning', {
+                    type: 'break',
+                    canExtend: this.safetyTimer?.canExtend() ?? false,
+                });
+            },
             protocol,
+            initialElapsedMs: this.settings.sessionElapsedMs ?? 0,
         });
 
         // Tab blur → auto-pause
         this.blurHandler = () => {
-            if (!this.isPaused) this.togglePause();
+            if (!this.isPaused && !this.countdownActive && !this.gameEnded) {
+                this.togglePause();
+            }
         };
         this.game.events.on('blur', this.blurHandler);
 
         // Pause until countdown finishes
         this.isPaused = true;
+        this.countdownActive = true;
         GameVFX.countdown(this, ccx, ccy, () => {
+            this.countdownActive = false;
+            if (!this.scene.isActive()) return;
             this.isPaused = false;
             this.input.setDefaultCursor('none');
             this.safetyTimer.start();
-            this.lastSpawnTime = this.time.now;
-            this.lastCoinSpawn = this.time.now;
+            this.obstacleSpawnElapsedMs = 0;
+            this.coinSpawnElapsedMs = 0;
         });
     }
 
@@ -236,13 +273,18 @@ export default class RunnerGameScene extends DichopticScene {
         EventBus.removeListener('start-runner-game', this.startGameHandler);
         EventBus.removeListener('safety-finish', this.safetyFinishHandler);
         EventBus.removeListener('safety-extend', this.safetyExtendHandler);
+        EventBus.removeListener('toggle-pause', this.reactPauseHandler);
         if (this.safetyTimer) this.safetyTimer.stop();
         if (this.blurHandler) this.game.events.off('blur', this.blurHandler);
         this.input.setDefaultCursor('default');
     }
 
-    update(time, delta) {
-        if (this.escKey && Phaser.Input.Keyboard.JustDown(this.escKey)) {
+    update(_time, delta) {
+        if (
+            this.escKey &&
+            Phaser.Input.Keyboard.JustDown(this.escKey) &&
+            !this.countdownActive
+        ) {
             this.togglePause();
             return;
         }
@@ -300,11 +342,11 @@ export default class RunnerGameScene extends DichopticScene {
             }
         }
 
-        // Spawn obstacles
-        const now = time;
-        if (now - this.lastSpawnTime >= this.nextSpawnDelay) {
+        // Spawn obstacles (delta-accumulated so pause doesn't cause instant spawn)
+        this.obstacleSpawnElapsedMs += delta;
+        if (this.obstacleSpawnElapsedMs >= this.nextSpawnDelay) {
             this.spawnObstacle();
-            this.lastSpawnTime = now;
+            this.obstacleSpawnElapsedMs = 0;
             this.nextSpawnDelay = this.randomSpawnDelay();
         }
 
@@ -353,7 +395,7 @@ export default class RunnerGameScene extends DichopticScene {
             }
         }
 
-        this.updateCoins(now, moveAmount);
+        this.updateCoins(delta, moveAmount);
 
         // Remove off-screen (reverse order)
         for (let ri = toRemove.length - 1; ri >= 0; ri--) {
@@ -371,13 +413,17 @@ export default class RunnerGameScene extends DichopticScene {
         this.score = Math.max(this.score, distanceScore);
 
         // HUD update
-        if (this.safetyTimer && this.hud) {
-            GameVisuals.updateHUD(
-                this.hud,
-                this.level,
-                this.safetyTimer.getElapsedMs(),
-                `${this.score}m`,
-            );
+        if (this.safetyTimer) {
+            const elapsed = this.safetyTimer.getElapsedMs();
+            this.emitTimerTick(elapsed);
+            if (this.hud) {
+                GameVisuals.updateHUD(
+                    this.hud,
+                    this.level,
+                    elapsed,
+                    `${this.score}m`,
+                );
+            }
         }
     }
 
@@ -391,21 +437,21 @@ export default class RunnerGameScene extends DichopticScene {
 
         SynthSounds.launch();
 
-        // Double-jump VFX — small burst at feet
+        // Double-jump VFX — small burst at feet (binocular white flash so fellow-eye contrast stays exact)
         if (!isFirstJump) {
             GameVFX.circleFlash(
                 this,
                 this.runner.x,
                 this.runner.y + this.runner.size / 2,
                 this.runner.size * 0.6,
-                this.runnerColor,
+                COLORS.WHITE,
                 150,
             );
         }
     }
 
     spawnObstacle() {
-        const { x: fx, y: fy, w: fw, h: fh } = this.field;
+        const { x: fx, w: fw, h: fh } = this.field;
 
         // Randomize obstacle type: short, medium, tall
         const types = [
@@ -470,6 +516,7 @@ export default class RunnerGameScene extends DichopticScene {
         const coinX = fx + fw + coinR;
 
         // Fellow-eye contrast, floored so children can still see the coin.
+        // Pass 1 to glowCircle and apply setAlpha(coinAlpha) once (avoids alpha^2).
         const coinAlpha = Math.max(
             this.contrastState.fellowEyeContrast / 100,
             COIN_MIN_ALPHA,
@@ -480,19 +527,21 @@ export default class RunnerGameScene extends DichopticScene {
             coinY,
             coinR,
             roleColor(RUNNER_CHANNELS, 'coins', this.channelPaint),
-            coinAlpha,
+            1,
         );
+        gfx.setAlpha(coinAlpha);
         GameVisuals.pulse(this, gfx, 0.85, 1.15, 500);
 
         this.coins.push({ x: coinX, y: coinY, r: coinR, collected: false });
         this.coinGraphics.push(gfx);
     }
 
-    updateCoins(now, moveAmount) {
+    updateCoins(delta, moveAmount) {
         // Spawn
-        if (now - this.lastCoinSpawn >= this.nextCoinDelay) {
+        this.coinSpawnElapsedMs += delta;
+        if (this.coinSpawnElapsedMs >= this.nextCoinDelay) {
             this.spawnCoin();
-            this.lastCoinSpawn = now;
+            this.coinSpawnElapsedMs = 0;
             this.nextCoinDelay = this.randomCoinDelay();
         }
 
@@ -548,7 +597,7 @@ export default class RunnerGameScene extends DichopticScene {
             coin.x,
             coin.y,
             coin.r * 1.6,
-            this.runnerColor,
+            COLORS.WHITE,
             150,
         );
 
@@ -659,7 +708,6 @@ export default class RunnerGameScene extends DichopticScene {
         });
     }
 
-
     togglePause() {
         this.isPaused = !this.isPaused;
         if (this.isPaused) {
@@ -667,6 +715,7 @@ export default class RunnerGameScene extends DichopticScene {
             this.input.setDefaultCursor('default');
             this.showPauseMenu();
         } else {
+            this.resumeGraceUntil = this.time.now + 80;
             this.safetyTimer.resume();
             this.input.setDefaultCursor('none');
             if (this.pauseOverlay) {
@@ -682,18 +731,21 @@ export default class RunnerGameScene extends DichopticScene {
 
         const bg = this.add
             .rectangle(cx, cy, 300, 200, COLORS.BLACK, 0.85)
-            .setStrokeStyle(2, COLORS.GRAY);
+            .setStrokeStyle(2, COLORS.GRAY)
+            .setDepth(1000);
         const title = this.add
             .text(cx, cy - 50, t('game.pause'), {
                 fontSize: '24px',
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1001);
 
         const resumeBtn = this.add
             .rectangle(cx, cy + 10, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const resumeText = this.add
             .text(cx, cy + 10, t('game.resume'), {
@@ -701,12 +753,17 @@ export default class RunnerGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
-        resumeBtn.on('pointerup', () => this.togglePause());
+            .setOrigin(0.5)
+            .setDepth(1002);
+        resumeBtn.on('pointerup', (pointer) => {
+            pointer?.event?.stopPropagation?.();
+            this.togglePause();
+        });
 
         const quitBtn = this.add
             .rectangle(cx, cy + 60, 200, 40, COLORS.GRAY, 0.2)
             .setStrokeStyle(1, COLORS.GRAY)
+            .setDepth(1001)
             .setInteractive({ useHandCursor: true });
         const quitText = this.add
             .text(cx, cy + 60, t('game.quit'), {
@@ -714,7 +771,8 @@ export default class RunnerGameScene extends DichopticScene {
                 color: COLORS.WHITE_HEX,
                 fontFamily: 'Arial, sans-serif',
             })
-            .setOrigin(0.5);
+            .setOrigin(0.5)
+            .setDepth(1002);
         quitBtn.on('pointerup', () => this.endGame());
 
         this.pauseOverlay = [
