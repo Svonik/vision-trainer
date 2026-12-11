@@ -170,7 +170,7 @@ export default class InvadersGameScene extends DichopticScene {
 
         if (this.textures.exists('ship')) {
             this.ship = this.add.image(ccx, shipY, 'ship');
-            this.ship.setTint(this.platformColor);
+            this.applyAnaglyphTint(this.ship, 'ship', this.platformColor);
             this.ship.setAlpha(this.platformAlpha);
             const shipScale = shipW / this.ship.width;
             this.ship.setScale(shipScale);
@@ -219,7 +219,11 @@ export default class InvadersGameScene extends DichopticScene {
                 let alienSprite = null;
                 if (this.textures.exists(spriteKey)) {
                     alienSprite = this.add.image(ax, ay, spriteKey);
-                    alienSprite.setTint(this.alienColor);
+                    this.applyAnaglyphTint(
+                        alienSprite,
+                        spriteKey,
+                        this.alienColor,
+                    );
                     alienSprite.setAlpha(this.alienAlpha);
                     const alienScale = ALIEN_W / alienSprite.width;
                     alienSprite.setScale(alienScale);
@@ -647,7 +651,7 @@ export default class InvadersGameScene extends DichopticScene {
                 this.ship.y - shipH / 2 - BULLET_H / 2,
                 'laser',
             );
-            bullet.setTint(this.platformColor);
+            this.applyAnaglyphTint(bullet, 'laser', this.platformColor);
             bullet.setAlpha(this.platformAlpha);
             const bulletScale = (BULLET_H * 1.5) / bullet.height;
             bullet.setScale(bulletScale);
@@ -712,7 +716,7 @@ export default class InvadersGameScene extends DichopticScene {
                 shooter.body.y + ALIEN_H / 2 + BULLET_H / 2,
                 laserKey,
             );
-            bullet.setTint(this.alienColor);
+            this.applyAnaglyphTint(bullet, laserKey, this.alienColor);
             bullet.setAlpha(this.alienAlpha);
             const bulletScale = (BULLET_H * 1.5) / bullet.height;
             bullet.setScale(bulletScale);
@@ -988,7 +992,11 @@ export default class InvadersGameScene extends DichopticScene {
 
                 if (this.textures.exists(spriteKey)) {
                     const alienSprite = this.add.image(ax, ay, spriteKey);
-                    alienSprite.setTint(this.alienColor);
+                    this.applyAnaglyphTint(
+                        alienSprite,
+                        spriteKey,
+                        this.alienColor,
+                    );
                     alienSprite.setAlpha(this.alienAlpha);
                     const alienScale = ALIEN_W / alienSprite.width;
                     alienSprite.setScale(alienScale);

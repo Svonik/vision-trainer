@@ -168,7 +168,7 @@ export default class BreakoutGameScene extends DichopticScene {
         // Sprite (IS the visual) with physics body
         if (this.textures.exists('paddle')) {
             this.platform = this.add.image(ccx, py, 'paddle');
-            this.platform.setTint(this.platformColor);
+            this.applyAnaglyphTint(this.platform, 'paddle', this.platformColor);
             this.platform.setDisplaySize(pw, ph);
         } else {
             this.platform = this.add.rectangle(
@@ -196,7 +196,7 @@ export default class BreakoutGameScene extends DichopticScene {
         const useBallSprite = this.textures.exists('ball');
         if (useBallSprite) {
             this.ball = this.add.image(ccx, ballStartY, 'ball');
-            this.ball.setTint(this.ballColor);
+            this.applyAnaglyphTint(this.ball, 'ball', this.ballColor);
             this.ball.setAlpha(this.ballAlpha);
             this.ball.setDisplaySize(ballRadius * 2, ballRadius * 2);
         } else {

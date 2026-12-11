@@ -258,7 +258,7 @@ export default class PongGameScene extends DichopticScene {
         // Ball — ballColor (amblyopic eye only) — sprite IS the visual, with physics circle
         if (useBallSprite) {
             this.ball = this.add.image(ccx, ccy, 'ball');
-            this.ball.setTint(this.ballColor);
+            this.applyAnaglyphTint(this.ball, 'ball', this.ballColor);
             this.ball.setAlpha(this.ballAlpha);
             const ballScale = (ballR * 2) / this.ball.width;
             this.ball.setScale(ballScale);

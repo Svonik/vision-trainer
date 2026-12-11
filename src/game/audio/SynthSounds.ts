@@ -102,6 +102,7 @@ export const SynthSounds = {
         setTimeout(() => playTone(784, 0.4, 'sine', 0.2), 200); // G
     },
     tick: () => playTone(1200, 0.02, 'square', 0.1),
+    move: () => playTone(520, 0.04, 'sine', 0.14),
 
     // Resume AudioContext after user gesture (required by browsers)
     resume: () => {

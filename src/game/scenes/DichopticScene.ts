@@ -124,6 +124,68 @@ export default abstract class DichopticScene extends Phaser.Scene {
     }
 
     /**
+     * Apply pure anaglyph channel tinting to a sprite across both WebGL and
+     * Canvas renderers. Phaser's built-in `setTint()` is a no-op under
+     * CanvasRenderer, which otherwise leaves monochrome sprites neutral gray
+     * (visible to both eyes). On CanvasRenderer, lazily generate and cache a
+     * channel-tinted CanvasTexture via `tintImageDataChannel`.
+     */
+    protected applyAnaglyphTint(
+        sprite: {
+            setTint?: (c: number) => unknown;
+            setTexture?: (k: string) => unknown;
+            clearTint?: () => unknown;
+        } | null,
+        textureKey: string,
+        color: number,
+    ): void {
+        if (!sprite) return;
+        const webglType =
+            typeof Phaser !== 'undefined' && typeof Phaser.WEBGL === 'number'
+                ? Phaser.WEBGL
+                : 2;
+        const rendererType = this.sys?.game?.renderer?.type;
+        if (
+            rendererType === webglType ||
+            typeof this.textures?.createCanvas !== 'function' ||
+            typeof this.textures?.get !== 'function'
+        ) {
+            sprite.setTint?.(color);
+            return;
+        }
+
+        const tintedKey = buildTintedTextureKey(textureKey, color);
+        if (!this.textures.exists(tintedKey)) {
+            const baseTex = this.textures.get(textureKey);
+            const source = baseTex?.getSourceImage?.() as
+                | HTMLImageElement
+                | HTMLCanvasElement
+                | undefined;
+            const w = source?.width ?? 0;
+            const h = source?.height ?? 0;
+            if (source && w > 0 && h > 0) {
+                const canvasTex = this.textures.createCanvas(tintedKey, w, h);
+                const ctx = canvasTex?.getContext?.();
+                if (canvasTex && ctx) {
+                    ctx.clearRect(0, 0, w, h);
+                    ctx.drawImage(source, 0, 0, w, h);
+                    const imgData = ctx.getImageData(0, 0, w, h);
+                    tintImageDataChannel(imgData.data, color);
+                    ctx.putImageData(imgData, 0, 0);
+                    canvasTex.refresh();
+                }
+            }
+        }
+
+        if (this.textures.exists(tintedKey)) {
+            sprite.clearTint?.();
+            sprite.setTexture?.(tintedKey);
+        } else {
+            sprite.setTint?.(color);
+        }
+    }
+
+    /**
      * Register idempotent cleanup across both 'shutdown' (scene switch) and
      * 'destroy' (Phaser Game teardown — Phaser does NOT emit 'shutdown' when
      * `game.destroy(true)` is called).
@@ -265,4 +327,31 @@ export function resolveEyeChannelColors(
             ? eyeColors.rightColor
             : eyeColors.leftColor,
     };
+}
+
+/** Deterministic cache key for CanvasRenderer pre-tinted anaglyph sprite textures. */
+export function buildTintedTextureKey(
+    textureKey: string,
+    color: number,
+): string {
+    return `${textureKey}__tint_${(color >>> 0).toString(16).padStart(6, '0')}`;
+}
+
+/**
+ * Multiply each pixel's RGB channels by `(tintR/255, tintG/255, tintB/255)`
+ * in-place, preserving alpha so pure `#FF0000` / `#00FFFF` separation works on
+ * 2D CanvasRenderer as cleanly as WebGL `setTint`.
+ */
+export function tintImageDataChannel(
+    data: Uint8ClampedArray,
+    color: number,
+): void {
+    const rFactor = ((color >> 16) & 0xff) / 255;
+    const gFactor = ((color >> 8) & 0xff) / 255;
+    const bFactor = (color & 0xff) / 255;
+    for (let i = 0; i < data.length; i += 4) {
+        data[i] = Math.round(data[i] * rFactor);
+        data[i + 1] = Math.round(data[i + 1] * gFactor);
+        data[i + 2] = Math.round(data[i + 2] * bFactor);
+    }
 }

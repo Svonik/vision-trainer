@@ -29,6 +29,15 @@ import {
 } from '../modules/sessionSummary';
 import { getDefaultSettings, saveDefaultSettings } from '../modules/storage';
 
+function blurFocusedElement() {
+    if (
+        typeof document !== 'undefined' &&
+        document.activeElement instanceof HTMLElement
+    ) {
+        document.activeElement.blur();
+    }
+}
+
 export function GamePage() {
     const location = useLocation();
     const navigate = useNavigate();
@@ -113,9 +122,12 @@ export function GamePage() {
             // Otherwise queue the start for when wellness is selected.
             if (wellnessRef.current !== null) {
                 typedEventBus.emit(startEvent, settings);
+                blurFocusedElement();
             } else {
-                pendingStartRef.current = () =>
+                pendingStartRef.current = () => {
                     typedEventBus.emit(startEvent, settings);
+                    blurFocusedElement();
+                };
             }
         };
         const handleTick = (ms: number) => {
@@ -141,6 +153,7 @@ export function GamePage() {
     const handleWellnessSelect = (level: WellnessLevel) => {
         wellnessRef.current = level;
         setWellnessLevel(level);
+        blurFocusedElement();
         // If the scene was already ready before wellness was selected,
         // fire the queued start event now.
         if (pendingStartRef.current) {
@@ -150,11 +163,13 @@ export function GamePage() {
     };
 
     const handlePause = () => {
+        blurFocusedElement();
         setIsPaused(true);
         typedEventBus.emit('toggle-pause', { source: 'react' });
     };
 
     const handleResume = () => {
+        blurFocusedElement();
         setIsPaused(false);
         typedEventBus.emit('toggle-pause', { source: 'react' });
     };
@@ -180,6 +195,7 @@ export function GamePage() {
                 <div className="flex items-center gap-3">
                     <button
                         type="button"
+                        onMouseDown={(e) => e.preventDefault()}
                         onClick={handlePause}
                         aria-label={t('game.pause')}
                         className="text-[var(--text-secondary)] hover:text-[var(--accent)] transition-colors p-1"

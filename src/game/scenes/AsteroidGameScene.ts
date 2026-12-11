@@ -152,7 +152,11 @@ export default class AsteroidGameScene extends DichopticScene {
         // Ship sprite (or fallback graphics)
         if (this.textures.exists('ship2')) {
             this.shipSprite = this.add.image(this.shipX, this.shipY, 'ship2');
-            this.shipSprite.setTint(this.platformColor);
+            this.applyAnaglyphTint(
+                this.shipSprite,
+                'ship2',
+                this.platformColor,
+            );
             this.shipSprite.setAlpha(this.platformAlpha);
             const shipScale =
                 SHIP_SPRITE_SIZE /
@@ -394,7 +398,7 @@ export default class AsteroidGameScene extends DichopticScene {
         const spriteKey = ASTEROID_SPRITE_KEYS[size];
         if (this.textures.exists(spriteKey)) {
             sprite = this.add.image(ax, ay, spriteKey);
-            sprite.setTint(this.ballColor);
+            this.applyAnaglyphTint(sprite, spriteKey, this.ballColor);
             sprite.setAlpha(this.ballAlpha);
             const astScale =
                 (def.radius * 2) / Math.max(sprite.width, sprite.height);
@@ -754,7 +758,7 @@ export default class AsteroidGameScene extends DichopticScene {
         let sprite = null;
         if (this.textures.exists('laser')) {
             sprite = this.add.image(tipX, tipY, 'laser');
-            sprite.setTint(this.platformColor);
+            this.applyAnaglyphTint(sprite, 'laser', this.platformColor);
             sprite.setAlpha(this.platformAlpha);
             const laserScale = 20 / sprite.height;
             sprite.setScale(laserScale);

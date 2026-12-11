@@ -33,6 +33,15 @@ import {
 } from '../modules/sessionSummary';
 import { getDefaultSettings, saveDefaultSettings } from '../modules/storage';
 
+function blurFocusedElement() {
+    if (
+        typeof document !== 'undefined' &&
+        document.activeElement instanceof HTMLElement
+    ) {
+        document.activeElement.blur();
+    }
+}
+
 interface TransitionScreenProps {
     completedIndex: number;
     total: number;
@@ -310,12 +319,14 @@ export function TrainingPlayPage() {
             }
             setLoading(false);
             if (!settings) return;
-            const emitStart = () =>
+            const emitStart = () => {
                 typedEventBus.emit(startEvent, {
                     ...settings,
                     fellowEyeContrast: fellowContrastRef.current,
                     sessionElapsedMs: sessionElapsedRef.current,
                 });
+                blurFocusedElement();
+            };
             // If wellness check already completed, start immediately.
             // Otherwise queue the start for when wellness is selected.
             if (wellnessRef.current !== null) {
@@ -358,6 +369,7 @@ export function TrainingPlayPage() {
     const handleWellnessSelect = (level: WellnessLevel) => {
         wellnessRef.current = level;
         setWellnessLevel(level);
+        blurFocusedElement();
         // If the scene was already ready before wellness was selected,
         // fire the queued start event now.
         if (pendingStartRef.current) {
@@ -367,11 +379,13 @@ export function TrainingPlayPage() {
     };
 
     const handlePause = () => {
+        blurFocusedElement();
         setIsPaused(true);
         typedEventBus.emit('toggle-pause', { source: 'react' });
     };
 
     const handleResume = () => {
+        blurFocusedElement();
         setIsPaused(false);
         typedEventBus.emit('toggle-pause', { source: 'react' });
     };
@@ -414,6 +428,7 @@ export function TrainingPlayPage() {
                 <div className="flex items-center gap-3">
                     <button
                         type="button"
+                        onMouseDown={(e) => e.preventDefault()}
                         onClick={handlePause}
                         aria-label={t('game.pause')}
                         className="text-[var(--text-secondary)] hover:text-[var(--accent)] transition-colors p-1"

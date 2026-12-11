@@ -19,7 +19,10 @@ vi.mock('phaser', () => ({
     },
 }));
 
-import DichopticScene from '../../../src/game/scenes/DichopticScene';
+import DichopticScene, {
+    buildTintedTextureKey,
+    tintImageDataChannel,
+} from '../../../src/game/scenes/DichopticScene';
 
 class TestDichopticScene extends DichopticScene {}
 
@@ -77,5 +80,18 @@ describe('DichopticScene contrast stats', () => {
         expect(scene.check({ source: 'react' })).toBe(false);
         expect(scene.check({ source: 'esc' })).toBe(true);
         expect(scene.check()).toBe(true);
+    });
+
+    it('builds deterministic CanvasRenderer tint keys and strictly isolates red/cyan pixel channels', () => {
+        expect(buildTintedTextureKey('ship', 0xff0000)).toBe('ship__tint_ff0000');
+        expect(buildTintedTextureKey('ball', 0x00ffff)).toBe('ball__tint_00ffff');
+
+        const redPixels = new Uint8ClampedArray([200, 200, 200, 255, 100, 100, 100, 128]);
+        tintImageDataChannel(redPixels, 0xff0000);
+        expect(Array.from(redPixels)).toEqual([200, 0, 0, 255, 100, 0, 0, 128]);
+
+        const cyanPixels = new Uint8ClampedArray([200, 200, 200, 255, 50, 50, 50, 64]);
+        tintImageDataChannel(cyanPixels, 0x00ffff);
+        expect(Array.from(cyanPixels)).toEqual([0, 200, 200, 255, 0, 50, 50, 64]);
     });
 });
